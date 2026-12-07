@@ -26,14 +26,13 @@ final class LockScreenVideoManager {
     }
 
     static var isSelected: Bool {
-        guard let assetID = configuredAssetID else { return false }
-        guard !wallpaperStoreURLs.isEmpty else { return false }
+        guard let assetID = configuredAssetID,
+              let stores = try? selectionStores(in: wallpaperStoreDirectory) else { return false }
         let display = UserDefaults.standard.string(forKey: "selectedDisplay") ?? "Built-in Display"
         let targets = Set(DesktopWallpaperController.targetScreens(for: display).compactMap(\.wallpaperDisplayUUID))
-        return !targets.isEmpty && wallpaperStoreURLs.allSatisfy { url in
-            guard let root = readPropertyList(at: url) else { return false }
-            let allDisplays = display == "All Displays" || targets == Set(NSScreen.screens.compactMap(\.wallpaperDisplayUUID))
-            return wallpaperSelectionMatches(assetID, in: root, targetDisplayIDs: targets, allDisplays: allDisplays)
+        let allDisplays = display == "All Displays" || targets == Set(NSScreen.screens.compactMap(\.wallpaperDisplayUUID))
+        return !targets.isEmpty && stores.allSatisfy {
+            wallpaperSelectionMatches(assetID, in: $0.root, targetDisplayIDs: targets, allDisplays: allDisplays)
         }
     }
 
@@ -54,10 +53,6 @@ final class LockScreenVideoManager {
         requestID = UUID()
     }
 
-    static var isAvailable: Bool {
-        !wallpaperStoreURLs.isEmpty && FileManager.default.isReadableFile(atPath: catalogBaseURL.path)
-    }
-
     func installAndConfigure(videoURL: URL, display: String) async throws {
         try Task.checkCancellation()
         preparationTask?.cancel()
@@ -65,17 +60,20 @@ final class LockScreenVideoManager {
         let id = requestID
         let targets = Set(DesktopWallpaperController.targetScreens(for: display).compactMap(\.wallpaperDisplayUUID))
         guard !targets.isEmpty else { throw LockScreenVideoError.displayMissing }
+        guard FileManager.default.isReadableFile(atPath: videoURL.path) else { throw LockScreenVideoError.videoMissing }
         let allDisplays = display == "All Displays"
             || targets == Set(NSScreen.screens.compactMap(\.wallpaperDisplayUUID))
+        let initialStores = try Self.selectionStores(in: Self.wallpaperStoreDirectory)
+        do { _ = try FileManager.default.attributesOfItem(atPath: Self.catalogBaseURL.path) }
+        catch where LockScreenVideoError.isMissing(error) { throw LockScreenVideoError.aerialManifestMissing(Self.catalogBaseURL) }
         let previousAssetID = Self.configuredAssetID
         let previousSource = UserDefaults.standard.string(forKey: Self.configuredVideoPathDefaultsKey)
         let assetID = previousAssetID ?? UUID().uuidString.uppercased()
         let alreadyPrepared = isConfigured(videoURL: videoURL)
         if alreadyPrepared, Self.hasCanonicalLumenAsset(assetID),
            (!Self.usesLocalCatalog || (try? Data(contentsOf: Self.catalogBaseURL)) == (try? Data(contentsOf: Self.appleCatalogBackupURL))),
-           Self.wallpaperStoreURLs.allSatisfy({ url in
-               guard let root = Self.readPropertyList(at: url) else { return false }
-               return Self.wallpaperSelectionMatches(assetID, in: root, targetDisplayIDs: targets, allDisplays: allDisplays)
+           initialStores.allSatisfy({
+               Self.wallpaperSelectionMatches(assetID, in: $0.root, targetDisplayIDs: targets, allDisplays: allDisplays)
            }) { return }
         let prepared: URL?
         if alreadyPrepared {
@@ -92,10 +90,10 @@ final class LockScreenVideoManager {
         defer { if let prepared { try? FileManager.default.removeItem(at: prepared.deletingLastPathComponent()) } }
         try Task.checkCancellation()
         guard id == requestID else { throw CancellationError() }
-        let stores = Self.wallpaperStoreURLs
+        let stores = prepared == nil ? initialStores : try Self.selectionStores(in: Self.wallpaperStoreDirectory)
         do {
             try Self.withPreferenceRollback {
-                try Self.withFileRollback(urls: Self.registrationFiles(assetID: assetID, stores: stores)) {
+                try Self.withFileRollback(urls: Self.registrationFiles(assetID: assetID, stores: stores.map(\.url))) {
                     try Self.prepareAerialDirectories()
                     if let prepared {
                         try Self.installVideo(from: prepared, assetID: assetID)
@@ -103,7 +101,7 @@ final class LockScreenVideoManager {
                     }
                     try Self.registerAsset(assetID: assetID)
                     try Self.enableLocalCatalogIfNeeded()
-                    try selectInstalledAsset(assetID: assetID, targets: targets, allDisplays: allDisplays)
+                    try Self.selectInstalledAsset(assetID: assetID, targets: targets, allDisplays: allDisplays, stores: stores)
                     UserDefaults.standard.set(assetID, forKey: Self.assetIDDefaultsKey)
                     UserDefaults.standard.set(videoURL.path, forKey: Self.configuredVideoPathDefaultsKey)
                 }
@@ -158,12 +156,14 @@ final class LockScreenVideoManager {
                     NSLog("Could not restore wallpaper file %@; recovery files are in %@: %@", url.path, directory.path, error.localizedDescription)
                 }
             }
+            if preserveBackup { throw LockScreenVideoError.rollbackFailed(directory, error.localizedDescription) }
             throw error
         }
     }
 
-    private func selectInstalledAsset(assetID: String, targets: Set<String>, allDisplays: Bool) throws {
-        try Self.backUpWallpaperStoreIfNeeded()
+    private static func selectInstalledAsset(
+        assetID: String, targets: Set<String>, allDisplays: Bool, stores: [(url: URL, root: [String: Any])]
+    ) throws {
         let configuration = try Self.binaryPropertyList(["assetID": assetID])
         let desktopOptions = try Self.binaryPropertyList(["values": [
             "aerialShuffleFrequency": ["picker": ["_0": ["id": "shuffle_every_12_hours"]]]
@@ -171,20 +171,26 @@ final class LockScreenVideoManager {
         let idleOptions = try Self.binaryPropertyList(["values": [
             "appearance": ["picker": ["_0": ["id": "automatic"]]]
         ]])
-        for storeURL in Self.wallpaperStoreURLs {
-            guard let root = Self.readPropertyList(at: storeURL) else { throw LockScreenVideoError.wallpaperStoreMissing }
+        for (storeURL, root) in stores {
+            let backupURL = previousStoreURL(for: storeURL)
             let restored: Any
-            if let previous = Self.readPropertyList(at: Self.previousStoreURL(for: storeURL)),
-               Self.containsSelectedAsset(assetID, in: root) {
-                restored = try Self.restoringWallpaperSections(in: root, from: previous, assetID: assetID)
-            } else { restored = root }
-            let updated = try Self.selectingWallpaper(in: restored, configuration: configuration,
-                desktopOptions: desktopOptions, idleOptions: idleOptions,
-                targetDisplayIDs: targets, allDisplays: allDisplays)
-            guard Self.wallpaperSelectionMatches(assetID, in: updated, targetDisplayIDs: targets, allDisplays: allDisplays) else {
-                throw LockScreenVideoError.selectionFailed
+            if containsSelectedAsset(assetID, in: root) {
+                guard let previous = readPropertyList(at: backupURL) else { throw LockScreenVideoError.invalidBackup }
+                restored = try restoringWallpaperSections(in: root, from: previous, assetID: assetID)
+            } else {
+                if !FileManager.default.fileExists(atPath: backupURL.path) {
+                    do { try FileManager.default.copyItem(at: storeURL, to: backupURL) }
+                    catch { throw LockScreenVideoError.storeFailure(at: storeURL, error: error) }
+                }
+                restored = root
             }
-            try Self.writePropertyList(updated, to: storeURL)
+            let updated = try selectingWallpaper(in: restored, configuration: configuration,
+                desktopOptions: desktopOptions, idleOptions: idleOptions,
+                targetDisplayIDs: targets, allDisplays: allDisplays, storeURL: storeURL)
+            guard wallpaperSelectionMatches(assetID, in: updated, targetDisplayIDs: targets, allDisplays: allDisplays) else {
+                throw LockScreenVideoError.wallpaperStoreUnsupported(storeURL)
+            }
+            try writeSelectionStore(updated, to: storeURL)
         }
     }
 
@@ -192,24 +198,28 @@ final class LockScreenVideoManager {
         preparationTask?.cancel()
         requestID = UUID()
         guard let assetID = Self.configuredAssetID else { return }
-        let stores = Self.restorationStoreURLs
+        let stores = try Self.selectionStores(in: Self.wallpaperStoreDirectory)
+        let storeURLs = stores.map(\.url)
+        for url in Self.selectionStoreCandidates(in: Self.wallpaperStoreDirectory)
+            where !storeURLs.contains(url) && FileManager.default.fileExists(atPath: Self.previousStoreURL(for: url).path) {
+            throw LockScreenVideoError.wallpaperStoreMissing(url)
+        }
         try Self.withPreferenceRollback {
-            try Self.withFileRollback(urls: Self.registrationFiles(assetID: assetID, stores: stores)) {
-                for storeURL in stores {
-                    guard let current = Self.readPropertyList(at: storeURL) else { throw LockScreenVideoError.wallpaperStoreMissing }
+            try Self.withFileRollback(urls: Self.registrationFiles(assetID: assetID, stores: storeURLs)) {
+                for (storeURL, current) in stores {
                     if Self.containsSelectedAsset(assetID, in: current) {
                         guard let previous = Self.readPropertyList(at: Self.previousStoreURL(for: storeURL)) else {
                             throw LockScreenVideoError.invalidBackup
                         }
                         let restored = try Self.restoringWallpaperSections(in: current, from: previous, assetID: assetID)
-                        try Self.writePropertyList(restored, to: storeURL)
+                        try Self.writeSelectionStore(restored, to: storeURL)
                     }
                 }
                 try Self.unregisterAsset(assetID, at: Self.manifestURL)
                 if Self.manifestURL != Self.legacyManifestURL { try Self.unregisterAsset(assetID, at: Self.legacyManifestURL) }
                 try Self.restoreLocalCatalogPreferences()
                 let files = [Self.videoURL(for: assetID), Self.thumbnailURL(for: assetID), Self.preferenceBackupURL]
-                    + stores.map(Self.previousStoreURL)
+                    + storeURLs.map(Self.previousStoreURL)
                 for url in files where FileManager.default.fileExists(atPath: url.path) {
                     try FileManager.default.removeItem(at: url)
                 }
@@ -253,26 +263,32 @@ final class LockScreenVideoManager {
         aerialsURL.appendingPathComponent("thumbnails", isDirectory: true)
     }
 
-    private static var wallpaperStoreURL: URL {
-        applicationSupportURL.appendingPathComponent("com.apple.wallpaper/Store/Index.plist")
+    private static var wallpaperStoreDirectory: URL {
+        applicationSupportURL.appendingPathComponent("com.apple.wallpaper/Store", isDirectory: true)
     }
 
-    private static var wallpaperStoreURLs: [URL] {
-        selectionStoreURLs(in: wallpaperStoreURL.deletingLastPathComponent())
+    private static func selectionStoreCandidates(in directory: URL) -> [URL] {
+        ["Index.plist", "Index_v2.plist"].map { directory.appendingPathComponent($0) }
     }
 
-    static func selectionStoreURLs(in directory: URL) -> [URL] {
-        let legacy = directory.appendingPathComponent("Index.plist")
-        let current = directory.appendingPathComponent("Index_v2.plist")
-        // WallpaperAgent still reads the legacy index when content migration is disabled.
-        return [legacy, current].filter { FileManager.default.fileExists(atPath: $0.path) }
-    }
-
-    private static var restorationStoreURLs: [URL] {
-        let directory = wallpaperStoreURL.deletingLastPathComponent()
-        return [wallpaperStoreURL, directory.appendingPathComponent("Index_v2.plist")].filter {
-            FileManager.default.fileExists(atPath: $0.path) || FileManager.default.fileExists(atPath: previousStoreURL(for: $0).path)
+    static func selectionStores(
+        in directory: URL, read: (URL) throws -> Data = { try Data(contentsOf: $0) }
+    ) throws -> [(url: URL, root: [String: Any])] {
+        let stores = try selectionStoreCandidates(in: directory).compactMap { url -> (URL, [String: Any])? in
+            let data: Data
+            do { data = try read(url) }
+            catch where LockScreenVideoError.isMissing(error) { return nil }
+            catch { throw LockScreenVideoError.storeFailure(at: url, error: error) }
+            guard let value = try? PropertyListSerialization.propertyList(from: data, format: nil) else {
+                throw LockScreenVideoError.wallpaperStoreCorrupt(url)
+            }
+            guard let root = value as? [String: Any], selectionDefaults(in: root) != nil else {
+                throw LockScreenVideoError.wallpaperStoreUnsupported(url)
+            }
+            return (url, root)
         }
+        guard !stores.isEmpty else { throw LockScreenVideoError.wallpaperStoreMissing(directory) }
+        return stores
     }
 
     private static var previousStoreDirectoryURL: URL {
@@ -298,9 +314,6 @@ final class LockScreenVideoManager {
 
     private static func prepareAerialDirectories() throws {
         let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: catalogBaseURL.path) else {
-            throw LockScreenVideoError.aerialManifestMissing
-        }
         try fileManager.createDirectory(at: manifestURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fileManager.createDirectory(at: previousStoreDirectoryURL, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: videosURL, withIntermediateDirectories: true)
@@ -521,34 +534,27 @@ final class LockScreenVideoManager {
             && lumenAssets[0]["accessibilityLabel"] as? String == categoryName
     }
 
-    private static func backUpWallpaperStoreIfNeeded() throws {
-        let fileManager = FileManager.default
-        guard !wallpaperStoreURLs.isEmpty else {
-            throw LockScreenVideoError.wallpaperStoreMissing
-        }
-        try fileManager.createDirectory(
-            at: previousStoreDirectoryURL,
-            withIntermediateDirectories: true
-        )
-        for storeURL in wallpaperStoreURLs {
-            let backupURL = previousStoreURL(for: storeURL)
-            guard !fileManager.fileExists(atPath: backupURL.path) else { continue }
-            try fileManager.copyItem(at: storeURL, to: backupURL)
-        }
+    private static func selectionDefaults(in root: [String: Any]) -> [String: Any]? {
+        guard let defaults = root["SystemDefault"] as? [String: Any],
+              let type = defaults["Type"] as? String, ["linked", "individual"].contains(type),
+              ["Desktop", "Idle", "Linked"].contains(where: {
+                  (defaults[$0] as? [String: Any])?["Content"] is [String: Any]
+              }) else { return nil }
+        return defaults
     }
 
     static func selectingWallpaper(
         in value: Any, configuration: Data, desktopOptions: Data, idleOptions: Data,
-        targetDisplayIDs: Set<String>, allDisplays: Bool
+        targetDisplayIDs: Set<String>, allDisplays: Bool, storeURL: URL? = nil
     ) throws -> Any {
-        guard var root = value as? [String: Any], let defaults = root["SystemDefault"] as? [String: Any] else {
-            throw LockScreenVideoError.wallpaperStoreMissing
+        guard var root = value as? [String: Any], let defaults = selectionDefaults(in: root) else {
+            throw LockScreenVideoError.wallpaperStoreUnsupported(storeURL)
         }
         if allDisplays {
             root = replacingWallpaperSections(in: root, configuration: configuration,
                 desktopOptions: desktopOptions, idleOptions: idleOptions) as! [String: Any]
             guard var selectedDefaults = root["SystemDefault"] as? [String: Any],
-                  let desktop = selectedDefaults["Desktop"] else { throw LockScreenVideoError.wallpaperStoreMissing }
+                  let desktop = selectedDefaults["Desktop"] else { throw LockScreenVideoError.wallpaperStoreUnsupported(storeURL) }
             selectedDefaults["Type"] = "linked"
             selectedDefaults["Linked"] = desktop
             root["AllSpacesAndDisplays"] = selectedDefaults
@@ -633,11 +639,20 @@ final class LockScreenVideoManager {
             let previous = backup as? [String: Any]
             let defaults = fallback ?? previous?["SystemDefault"] as? [String: Any]
             var updated = dictionary
-            let sections = ["Desktop", "Idle", "Linked"].compactMap { dictionary[$0] }
-            if !sections.isEmpty, sections.allSatisfy({ containsSelectedAsset(assetID, in: $0) }) {
-                updated["Type"] = previous?["Type"] ?? defaults?["Type"]
+            let sectionKeys = ["Desktop", "Idle", "Linked"]
+            let sections = sectionKeys.compactMap { dictionary[$0] }
+            let ownsSelection = !sections.isEmpty && sections.allSatisfy { containsSelectedAsset(assetID, in: $0) }
+            let originalSelection = ownsSelection ? previous ?? defaults : nil
+            if let originalSelection {
+                updated["Type"] = originalSelection["Type"]
+                for key in sectionKeys {
+                    if let original = originalSelection[key], containsSelectedAsset(assetID, in: original) {
+                        throw LockScreenVideoError.invalidBackup
+                    }
+                    updated[key] = originalSelection[key]
+                }
             } else if dictionary["Type"] as? String == "individual", let previous,
-                      ["Desktop", "Idle", "Linked"].allSatisfy({ key in
+                      sectionKeys.allSatisfy({ key in
                           let current = (dictionary[key] as? [String: Any])?["Content"] as? [String: Any] ?? [:]
                           let original = (previous[key] as? [String: Any])?["Content"] as? [String: Any] ?? [:]
                           return NSDictionary(dictionary: current).isEqual(to: original)
@@ -645,13 +660,13 @@ final class LockScreenVideoManager {
                 updated["Type"] = previous["Type"]
             }
             for (key, child) in dictionary {
-                if key == "Type" { continue }
+                if key == "Type" || (originalSelection != nil && sectionKeys.contains(key)) { continue }
                 if key == "AllSpacesAndDisplays", let previous, previous[key] == nil,
                    wallpaperSelectionMatches(assetID, in: child) {
                     updated.removeValue(forKey: key)
                     continue
                 }
-                if ["Desktop", "Idle", "Linked"].contains(key), containsSelectedAsset(assetID, in: child) {
+                if sectionKeys.contains(key), containsSelectedAsset(assetID, in: child) {
                     if let previous, previous[key] == nil {
                         updated.removeValue(forKey: key)
                         continue
@@ -784,6 +799,11 @@ final class LockScreenVideoManager {
         try data.write(to: url, options: .atomic)
     }
 
+    private static func writeSelectionStore(_ value: Any, to url: URL) throws {
+        do { try writePropertyList(value, to: url) }
+        catch { throw LockScreenVideoError.storeFailure(at: url, error: error) }
+    }
+
     private static func binaryPropertyList(_ value: Any) throws -> Data {
         try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
     }
@@ -803,32 +823,61 @@ final class LockScreenVideoManager {
     }
 }
 
-enum LockScreenVideoError: LocalizedError {
+enum LockScreenVideoError: LocalizedError, Equatable {
     case incompatibleVideo
     case preferencesFailed
     case displayMissing
     case videoMissing
-    case aerialManifestMissing
+    case aerialManifestMissing(URL)
     case invalidManifest
-    case wallpaperStoreMissing
+    case wallpaperStoreMissing(URL)
+    case wallpaperStoreDenied(URL)
+    case wallpaperStoreCorrupt(URL)
+    case wallpaperStoreUnsupported(URL?)
+    case wallpaperStoreIO(URL, String)
+    case rollbackFailed(URL, String)
     case invalidBackup
     case registrationFailed
-    case selectionFailed
     case thumbnailFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .incompatibleVideo: "This video could not be prepared for the macOS lock screen. You can turn off Video Wallpaper to use a still preview."
+        case .incompatibleVideo: "This video could not be prepared for the macOS lock screen."
         case .preferencesFailed: "Could not save macOS video wallpaper preferences."
         case .displayMissing: "The selected display is not connected."
         case .videoMissing: "The selected video file is unavailable."
-        case .aerialManifestMissing: "Open System Settings > Wallpaper once so macOS can initialize its video wallpaper catalog, then try again."
+        case .aerialManifestMissing(let url): "No video wallpaper catalog at \(url.path). Open System Settings → Wallpaper and select a built-in wallpaper, then try again."
         case .invalidManifest: "The macOS video wallpaper catalog could not be read."
-        case .wallpaperStoreMissing: "The macOS wallpaper selection store could not be found."
+        case .wallpaperStoreMissing(let url): "No macOS wallpaper index at \(url.path). Open System Settings → Wallpaper and select a built-in wallpaper, then try again."
+        case .wallpaperStoreDenied(let url): "macOS denied access to \(url.path). Check the file permissions and run Lumen from the signed-in desktop account."
+        case .wallpaperStoreCorrupt(let url): "The macOS wallpaper index at \(url.path) is not a readable property list."
+        case .wallpaperStoreUnsupported(let url): "The macOS wallpaper index\(url.map { " at \($0.path)" } ?? "") uses an unsupported selection format."
+        case .wallpaperStoreIO(let url, let message): "Could not access the macOS wallpaper index at \(url.path): \(message)"
+        case .rollbackFailed(let url, let message): "Could not fully restore the previous wallpaper. Recovery files are at \(url.path). \(message)"
         case .invalidBackup: "The previous wallpaper selection backup is invalid."
         case .registrationFailed: "The Lumen video wallpaper was not registered."
-        case .selectionFailed: "macOS did not select the Lumen video wallpaper."
         case .thumbnailFailed(let message): "Could not create the wallpaper preview: \(message)"
         }
+    }
+
+    static func isMissing(_ error: any Error) -> Bool {
+        matchesFileError(error as NSError, cocoa: [.fileNoSuchFile, .fileReadNoSuchFile], posix: [ENOENT])
+    }
+
+    static func storeFailure(at url: URL, error: any Error) -> Self {
+        let error = error as NSError
+        let path = (error.userInfo[NSFilePathErrorKey] as? String).map { URL(fileURLWithPath: $0) } ?? url
+        if isMissing(error) { return .wallpaperStoreMissing(path) }
+        if matchesFileError(error, cocoa: [.fileReadNoPermission, .fileWriteNoPermission], posix: [EACCES, EPERM]) {
+            return .wallpaperStoreDenied(path)
+        }
+        return .wallpaperStoreIO(path, error.localizedDescription)
+    }
+
+    private static func matchesFileError(_ error: NSError, cocoa: [CocoaError.Code], posix: [Int32]) -> Bool {
+        if error.domain == NSCocoaErrorDomain, cocoa.contains(CocoaError.Code(rawValue: error.code)) { return true }
+        if error.domain == NSPOSIXErrorDomain, posix.contains(where: { Int($0) == error.code }) { return true }
+        guard let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError, underlying !== error else { return false }
+        return matchesFileError(underlying, cocoa: cocoa, posix: posix)
     }
 }

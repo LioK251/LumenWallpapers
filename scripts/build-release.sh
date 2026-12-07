@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.1.9}"
+VERSION="${1:-0.2.0}"
+BUILD_NUMBER=9
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)*([.-][0-9A-Za-z.-]+)?$ ]]; then
-  echo "Version must look like 0.1.9 or 0.1.9-beta.1" >&2
+  echo "Version must look like 0.2.0 or 0.2.0-beta.1" >&2
   exit 1
 fi
 if [[ -n "${KEYCHAIN_PROFILE:-}" && -z "${DEVELOPER_ID_APPLICATION:-}" ]]; then
@@ -47,7 +48,7 @@ xcodebuild \
   ARCHS='arm64 x86_64' \
   ONLY_ACTIVE_ARCH=NO \
   MARKETING_VERSION="$VERSION" \
-  CURRENT_PROJECT_VERSION=8 \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   CODE_SIGNING_ALLOWED=NO \
   archive 2>&1 | tee "$STAGING_DIR/build.log"
 
@@ -73,7 +74,7 @@ fi
 
 BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
 BUILT_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Contents/Info.plist")"
-if [[ "$BUILT_VERSION" != "$VERSION" || "$BUILT_NUMBER" != 8 ]]; then
+if [[ "$BUILT_VERSION" != "$VERSION" || "$BUILT_NUMBER" != "$BUILD_NUMBER" ]]; then
   echo "Unexpected app version: $BUILT_VERSION ($BUILT_NUMBER)" >&2
   exit 1
 fi

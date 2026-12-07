@@ -2,6 +2,14 @@
 
 All notable changes to Lumen are documented here.
 
+## [0.2.0] - 2026-12-08
+
+- Keep playable imported videos on the desktop when macOS cannot apply them to the lock screen, with specific wallpaper-store diagnostics.
+- Start in the menu bar and remove the Dock icon when the main window closes.
+- Move Library search out of the header and match the Discover search controls.
+- Restore saved wallpaper choices when macOS changes the selection format, so imported videos can still be applied to the lock screen.
+- Hide the header spinner when switching wallpapers.
+
 ## [0.1.9] - 2026-11-12
 
 - Fix native video wallpaper selection on newer macOS and preserve previous wallpaper settings during recovery.

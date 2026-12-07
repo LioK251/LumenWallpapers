@@ -36,3 +36,11 @@ else
 fi
 
 chmod 755 "$OUTPUT_DIR/LumenWallpaperAgent"
+
+if [[ "${CODE_SIGNING_ALLOWED:-NO}" == YES ]]; then
+  SIGN_OPTIONS=(--force --timestamp=none --sign "${EXPANDED_CODE_SIGN_IDENTITY:-${CODE_SIGN_IDENTITY:--}}")
+  if [[ "${ENABLE_HARDENED_RUNTIME:-NO}" == YES ]]; then
+    SIGN_OPTIONS+=(--options runtime)
+  fi
+  /usr/bin/codesign "${SIGN_OPTIONS[@]}" "$OUTPUT_DIR/LumenWallpaperAgent"
+fi

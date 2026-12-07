@@ -38,10 +38,10 @@ final class WallpaperModel: NSObject, ObservableObject {
             }
         }
     }
-    @Published var searchText = ""
+    @Published var librarySearchDraft = ""
+    @Published private var librarySearchQuery = ""
     @Published private(set) var wallpapers: [Wallpaper]
     @Published var importError: String?
-    @Published private(set) var isUpdatingWallpaper = false
     @Published private(set) var pendingWallpaper: Wallpaper?
     var previewWallpaper: Wallpaper { pendingWallpaper ?? selected }
     @Published var launchAtLoginEnabled = false
@@ -260,10 +260,16 @@ final class WallpaperModel: NSObject, ObservableObject {
         }
     }
 
-    var filteredWallpapers: [Wallpaper] {
-        let source = activeTab == "My Library" ? wallpapers.filter { $0.kind != .procedural } : wallpapers
-        guard !searchText.isEmpty else { return source }
-        return source.filter { $0.title.localizedCaseInsensitiveContains(searchText) || $0.category.localizedCaseInsensitiveContains(searchText) }
+    func runLibrarySearch() { librarySearchQuery = librarySearchDraft }
+
+    var libraryWallpapers: [Wallpaper] { Self.filterLibrary(wallpapers, query: librarySearchQuery) }
+
+    static func filterLibrary(_ wallpapers: [Wallpaper], query: String) -> [Wallpaper] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return wallpapers.filter {
+            $0.kind != .procedural && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+                || $0.category.localizedCaseInsensitiveContains(query))
+        }
     }
 
     func wallpaperForWallhaven(_ item: WallhavenWallpaper) -> Wallpaper? {
@@ -331,19 +337,36 @@ final class WallpaperModel: NSObject, ObservableObject {
         updateSystemWallpaper()
     }
 
-    private func synchronizeSystemWallpaper(_ wallpaper: Wallpaper, videoEnabled: Bool? = nil) async throws {
+    private func synchronizeSystemWallpaper(_ wallpaper: Wallpaper, videoEnabled: Bool? = nil) async throws -> String? {
         try Task.checkCancellation()
         let display = selectedDisplay
-        if videoEnabled ?? lockScreenVideoEnabled, LockScreenVideoManager.isAvailable,
-           wallpaper.kind == .video, let url = wallpaper.url {
-            try await lockScreenVideoManager.installAndConfigure(videoURL: url, display: display)
-        } else {
-            let imageURL = try PersistentWallpaperManager.prepare(wallpaper: wallpaper)
-            if lockScreenVideoManager.hasStoredConfiguration {
-                try lockScreenVideoManager.restorePreviousWallpaper()
+        if videoEnabled ?? lockScreenVideoEnabled, wallpaper.kind == .video {
+            guard let url = wallpaper.url else { throw LockScreenVideoError.videoMissing }
+            return try await Self.applyNativeVideo {
+                try await lockScreenVideoManager.installAndConfigure(videoURL: url, display: display)
+            } validateSource: {
+                try await AerialVideoPreparation.validateSource(url)
             }
+        }
+        let imageURL = try PersistentWallpaperManager.prepare(wallpaper: wallpaper)
+        if lockScreenVideoManager.hasStoredConfiguration {
+            try lockScreenVideoManager.restorePreviousWallpaper()
+        }
+        try Task.checkCancellation()
+        try PersistentWallpaperManager.apply(imageURL: imageURL, display: display)
+        return nil
+    }
+
+    static func applyNativeVideo(install: () async throws -> Void, validateSource: () async throws -> Void) async throws -> String? {
+        do {
+            try await install()
+            return nil
+        } catch {
             try Task.checkCancellation()
-            try PersistentWallpaperManager.apply(imageURL: imageURL, display: display)
+            if error is CancellationError || (error as? LockScreenVideoError) == .displayMissing { throw error }
+            try await validateSource()
+            try Task.checkCancellation()
+            return "Playing on the desktop only. \(error.localizedDescription)"
         }
     }
 
@@ -352,13 +375,11 @@ final class WallpaperModel: NSObject, ObservableObject {
         lockScreenVideoManager.cancelPendingInstallation()
         wallpaperRequestID = UUID()
         pendingWallpaper = nil
-        isUpdatingWallpaper = true
         return wallpaperRequestID
     }
 
     private func finishWallpaperUpdate(_ id: UUID) {
         if wallpaperRequestID == id {
-            isUpdatingWallpaper = false
             pendingWallpaper = nil
             syncDesktopWallpaper()
         }
@@ -372,7 +393,9 @@ final class WallpaperModel: NSObject, ObservableObject {
             do {
                 try Task.checkCancellation()
                 guard wallpaperRequestID == id else { return }
-                try await synchronizeSystemWallpaper(wallpaper)
+                if let warning = try await synchronizeSystemWallpaper(wallpaper), wallpaperRequestID == id {
+                    importError = warning
+                }
             }
             catch {
                 if !(error is CancellationError), wallpaperRequestID == id {
@@ -427,9 +450,10 @@ final class WallpaperModel: NSObject, ObservableObject {
         defer { finishWallpaperUpdate(id) }
         do {
             try agentConfiguration().save()
-            try await synchronizeSystemWallpaper(selected)
+            let warning = try await synchronizeSystemWallpaper(selected)
             try Task.checkCancellation()
             guard wallpaperRequestID == id else { return false }
+            if let warning { NSLog("%@", warning) }
         } catch {
             importError = "Could not keep your wallpaper after quitting: \(error.localizedDescription)"
             return false
@@ -468,8 +492,9 @@ final class WallpaperModel: NSObject, ObservableObject {
         pendingWallpaper = wallpaper
         syncDesktopWallpaper()
         defer { finishWallpaperUpdate(id) }
+        let warning: String?
         do {
-            try await synchronizeSystemWallpaper(wallpaper)
+            warning = try await synchronizeSystemWallpaper(wallpaper)
             try Task.checkCancellation()
         } catch {
             if !(error is CancellationError), wallpaperRequestID == id {
@@ -481,6 +506,7 @@ final class WallpaperModel: NSObject, ObservableObject {
         selected = current
         UserDefaults.standard.set(wallpaper.persistenceKey, forKey: Self.selectedWallpaperDefaultsKey)
         syncDesktopWallpaper()
+        if let warning { importError = warning }
         do { try agentConfiguration().save() }
         catch { importError = "Could not update background wallpaper: \(error.localizedDescription)" }
         return true
@@ -499,11 +525,12 @@ final class WallpaperModel: NSObject, ObservableObject {
         let id = beginWallpaperUpdate()
         defer { finishWallpaperUpdate(id) }
         do {
-            try await synchronizeSystemWallpaper(selected, videoEnabled: enabled)
+            let warning = try await synchronizeSystemWallpaper(selected, videoEnabled: enabled)
             try Task.checkCancellation()
             guard wallpaperRequestID == id else { return }
             lockScreenVideoEnabled = enabled
             UserDefaults.standard.set(enabled, forKey: Self.lockScreenVideoEnabledDefaultsKey)
+            if let warning { importError = warning }
         } catch {
             if !(error is CancellationError), wallpaperRequestID == id {
                 importError = "Could not update Video Wallpaper: \(error.localizedDescription)"

@@ -26,7 +26,7 @@ struct DashboardView: View {
                         if model.activeTab == "Home" {
                             HeroShowcase(model: model)
                             if model.recommendations.isEmpty {
-                                WallpaperRow(title: "Recommended for you", wallpapers: Array(model.filteredWallpapers.prefix(6)), model: model, onRename: { renameTarget = $0 }, onRemove: { removeTarget = $0 })
+                                WallpaperRow(title: "Recommended for you", wallpapers: Array(model.wallpapers.prefix(6)), model: model, onRename: { renameTarget = $0 }, onRemove: { removeTarget = $0 })
                             } else {
                                 RecommendationRow(model: model, recommendations: model.recommendations)
                             }
@@ -37,7 +37,7 @@ struct DashboardView: View {
                         } else if model.activeTab == "Settings" {
                             SettingsView(model: model)
                         } else {
-                            LibraryGrid(model: model, wallpapers: model.filteredWallpapers, title: "My Library", emptyText: "Import a video or image to start your library", onRename: { renameTarget = $0 }, onRemove: { removeTarget = $0 })
+                            LibraryGrid(model: model, onRename: { renameTarget = $0 }, onRemove: { removeTarget = $0 })
                         }
                     }
                     .id(model.activeTab)
@@ -68,7 +68,6 @@ struct DashboardView: View {
                 renameTarget = nil
             }
         }
-        .onAppear { model.startDesktopWallpaper() }
         .task { model.refreshRecommendations() }
     }
 }
@@ -218,19 +217,6 @@ struct TopGlassBar: View {
             Spacer()
 
             HStack(spacing: 6) {
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                    TextField("Search", text: $model.searchText)
-                        .textFieldStyle(.plain)
-                        .frame(width: 96)
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 42)
-                .background(.black.opacity(0.2), in: Capsule())
-
-                if model.isUpdatingWallpaper {
-                    ProgressView().controlSize(.small).accessibilityLabel("Preparing wallpaper")
-                }
                 Button { Task { await model.importWallpaper() } } label: { Image(systemName: "plus") }
                     .buttonStyle(GlassIconStyle())
                     .help("Import wallpaper")
@@ -454,21 +440,25 @@ struct RecommendationCard: View {
 
 struct LibraryGrid: View {
     @ObservedObject var model: WallpaperModel
-    let wallpapers: [Wallpaper]
-    let title: String
-    let emptyText: String
     let onRename: (Wallpaper) -> Void
     let onRemove: (Wallpaper) -> Void
 
     private let columns = [GridItem(.adaptive(minimum: 220), spacing: 18)]
 
     var body: some View {
+        let wallpapers = model.libraryWallpapers
         VStack(alignment: .leading, spacing: 18) {
-            Text(title)
+            Text("My Library")
                 .font(.system(size: 28, weight: .semibold, design: .rounded))
 
+            WallpaperSearchRow(prompt: "Search My Library", query: $model.librarySearchDraft) {
+                model.runLibrarySearch()
+            }
+
             if wallpapers.isEmpty {
-                Text(emptyText)
+                Text(model.wallpapers.contains { $0.kind != .procedural }
+                     ? "No wallpapers match your search"
+                     : "Import a video or image to start your library")
                     .font(.system(size: 14))
                     .foregroundStyle(.white.opacity(0.58))
                     .padding(.vertical, 32)
@@ -486,6 +476,7 @@ struct LibraryGrid: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

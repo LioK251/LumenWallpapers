@@ -36,20 +36,8 @@ struct PexelsDiscoverPane: View {
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.12)))
             } else {
-                HStack(spacing: 8) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "magnifyingglass")
-                        TextField("Search Pexels (e.g. \"rain\", \"city night\")", text: $browse.query)
-                            .textFieldStyle(.plain)
-                            .onSubmit { browse.runSearch(apiKey: model.pexelsAPIKey) }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 38)
-                    .background(.black.opacity(0.2), in: Capsule())
-                    .frame(maxWidth: 380)
-
-                    Button("Search") { browse.runSearch(apiKey: model.pexelsAPIKey) }
-                        .buttonStyle(LiquidButtonStyle())
+                WallpaperSearchRow(prompt: "Search Pexels (e.g. \"rain\", \"city night\")", query: $browse.query) {
+                    browse.runSearch(apiKey: model.pexelsAPIKey)
                 }
 
                 Text("Royalty-free video clips from Pexels, downloaded at up to 4K. Free to use, no attribution required — the source link on each card is there if you want to credit the creator anyway.")

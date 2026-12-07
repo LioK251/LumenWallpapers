@@ -35,6 +35,31 @@ struct DiscoverView: View {
     }
 }
 
+struct WallpaperSearchRow: View {
+    let prompt: String
+    @Binding var query: String
+    let search: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .accessibilityHidden(true)
+                TextField(prompt, text: $query)
+                    .textFieldStyle(.plain)
+                    .onSubmit(search)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(.black.opacity(0.2), in: Capsule())
+            .frame(maxWidth: 380)
+
+            Button("Search", action: search)
+                .buttonStyle(LiquidButtonStyle())
+        }
+    }
+}
+
 struct WallhavenDiscoverPane: View {
     @ObservedObject var model: WallpaperModel
     @StateObject private var browse = WallhavenBrowseModel()
@@ -52,20 +77,8 @@ struct WallhavenDiscoverPane: View {
                     .foregroundStyle(.white.opacity(0.55))
             }
 
-            HStack(spacing: 8) {
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                    TextField("Search Wallhaven (e.g. \"cyberpunk\", \"nature\")", text: $browse.query)
-                        .textFieldStyle(.plain)
-                        .onSubmit { browse.runSearch(includeNSFW: model.allowNSFWSearch, apiKey: model.wallhavenAPIKey) }
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-                .background(.black.opacity(0.2), in: Capsule())
-                .frame(maxWidth: 380)
-
-                Button("Search") { browse.runSearch(includeNSFW: model.allowNSFWSearch, apiKey: model.wallhavenAPIKey) }
-                    .buttonStyle(LiquidButtonStyle())
+            WallpaperSearchRow(prompt: "Search Wallhaven (e.g. \"cyberpunk\", \"nature\")", query: $browse.query) {
+                browse.runSearch(includeNSFW: model.allowNSFWSearch, apiKey: model.wallhavenAPIKey)
             }
 
             Text(model.allowNSFWSearch ? "Wallhaven results include NSFW and sketchy content. Wallpapers are community-submitted — tap a card's link to check the uploader's terms before commercial use." : "SFW results only, pulled from Wallhaven's public API. Wallpapers are community-submitted — tap a card's link to check the uploader's terms before commercial use.")

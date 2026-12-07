@@ -4,19 +4,28 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum AerialVideoPreparation {
-    static func prepare(source: URL) async throws -> URL {
-        guard FileManager.default.isReadableFile(atPath: source.path) else { throw LockScreenVideoError.videoMissing }
-        let asset = AVURLAsset(url: source)
+    static func validateSource(_ source: URL) async throws {
+        _ = try await playableVideo(in: AVURLAsset(url: source))
+    }
+
+    private static func playableVideo(in asset: AVURLAsset) async throws -> (AVAssetTrack, CMTime) {
+        guard FileManager.default.isReadableFile(atPath: asset.url.path) else { throw LockScreenVideoError.videoMissing }
         guard try await asset.load(.isPlayable), !(try await asset.load(.hasProtectedContent)),
               let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let duration = try await asset.load(.duration)
+        guard duration.seconds.isFinite, duration.seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        return (track, duration)
+    }
+
+    static func prepare(source: URL) async throws -> URL {
+        let asset = AVURLAsset(url: source)
+        let (track, duration) = try await playableVideo(in: asset)
         let size = try await track.load(.naturalSize)
         let transform = try await track.load(.preferredTransform)
         let frameRate = try await track.load(.nominalFrameRate)
-        guard duration.seconds.isFinite, duration.seconds > 0,
-              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               frameRate.isFinite, frameRate > 0 else { throw CocoaError(.fileReadCorruptFile) }
         let formats = try await track.load(.formatDescriptions)
         let isHEVC = !formats.isEmpty && formats.allSatisfy { CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_HEVC }

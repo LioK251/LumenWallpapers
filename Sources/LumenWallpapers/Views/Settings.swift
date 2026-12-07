@@ -101,7 +101,7 @@ struct SettingsView: View {
             SettingsSection(title: "System") {
                 SettingsToggleRow(
                     title: "Keep Animating After Quit",
-                    description: "Continue live wallpaper in a small background process after closing Lumen.",
+                    description: "Keep your live wallpaper after choosing Quit. Closing the window already keeps Lumen in the menu bar.",
                     symbol: "sparkles.tv",
                     isOn: $model.keepAnimatingAfterQuit
                 )

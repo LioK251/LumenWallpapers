@@ -42,10 +42,73 @@ struct WallpaperRegressionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let legacy = root.appendingPathComponent("Index.plist")
         let current = root.appendingPathComponent("Index_v2.plist")
-        try Data().write(to: legacy)
-        #expect(LockScreenVideoManager.selectionStoreURLs(in: root) == [legacy])
-        try Data().write(to: current)
-        #expect(LockScreenVideoManager.selectionStoreURLs(in: root) == [legacy, current])
+        let selection = ["SystemDefault": ["Type": "linked", "Linked": try section("apple")]]
+        let data = try PropertyListSerialization.data(fromPropertyList: selection, format: .binary, options: 0)
+        try data.write(to: legacy)
+        #expect(try LockScreenVideoManager.selectionStores(in: root).map(\.url) == [legacy])
+        try data.write(to: current)
+        #expect(try LockScreenVideoManager.selectionStores(in: root).map(\.url) == [legacy, current])
+        try FileManager.default.removeItem(at: legacy)
+        #expect(try LockScreenVideoManager.selectionStores(in: root).map(\.url) == [current])
+    }
+
+    @Test func distinguishesMissingDeniedCorruptAndUnsupportedStores() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = root.appendingPathComponent("Index.plist")
+        #expect(throws: LockScreenVideoError.wallpaperStoreMissing(root)) {
+            try LockScreenVideoManager.selectionStores(in: root)
+        }
+        #expect(throws: LockScreenVideoError.wallpaperStoreDenied(index)) {
+            try LockScreenVideoManager.selectionStores(in: root) { _ in throw POSIXError(.EACCES) }
+        }
+        try Data("not a plist".utf8).write(to: index)
+        #expect(throws: LockScreenVideoError.wallpaperStoreCorrupt(index)) {
+            try LockScreenVideoManager.selectionStores(in: root)
+        }
+        let incomplete = ["AllSpacesAndDisplays": ["Type": "linked", "Linked": try section("apple")]]
+        let data = try PropertyListSerialization.data(fromPropertyList: incomplete, format: .xml, options: 0)
+        try data.write(to: index)
+        #expect(throws: LockScreenVideoError.wallpaperStoreUnsupported(index)) {
+            try LockScreenVideoManager.selectionStores(in: root)
+        }
+        #expect(try Data(contentsOf: index) == data)
+    }
+
+    @Test func nativeFailureFallsBackOnlyWithAPlayableVideo() async throws {
+        let recovery = URL(fileURLWithPath: "/test/Store")
+        let warning = try await WallpaperModel.applyNativeVideo {
+            throw LockScreenVideoError.wallpaperStoreMissing(recovery)
+        } validateSource: {}
+        #expect(warning?.contains("Playing on the desktop only") == true)
+        #expect(warning?.contains(recovery.path) == true)
+        await #expect(throws: LockScreenVideoError.videoMissing) {
+            try await WallpaperModel.applyNativeVideo {
+                throw LockScreenVideoError.wallpaperStoreMissing(recovery)
+            } validateSource: { throw LockScreenVideoError.videoMissing }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await WallpaperModel.applyNativeVideo {
+                throw CancellationError()
+            } validateSource: { Issue.record("Cancelled selections should not fall back") }
+        }
+    }
+
+    @Test func librarySearchFiltersOnlyImportedTitlesAndCategories() {
+        let builtin = Wallpaper.builtIn("Ocean Glow", "", "", [], "Nature")
+        var video = builtin
+        video.id = UUID()
+        video.kind = .video
+        var image = video
+        image.id = UUID()
+        image.kind = .image
+        image.title = "Night Sky"
+        image.category = "Space"
+        let wallpapers = [builtin, video, image]
+        #expect(WallpaperModel.filterLibrary(wallpapers, query: " OCEAN ") == [video])
+        #expect(WallpaperModel.filterLibrary(wallpapers, query: "space") == [image])
+        #expect(WallpaperModel.filterLibrary(wallpapers, query: "none").isEmpty)
+        #expect(WallpaperModel.filterLibrary(wallpapers, query: " \n") == [video, image])
     }
 
     @Test func preferenceRestoreHonorsOwnershipAndAbsence() {
@@ -109,6 +172,27 @@ struct WallpaperRegressionTests {
         let restoredDisplays = (restored as? [String: Any])?["Displays"] as? [String: [String: Any]]
         #expect(restoredDisplays?["internal"]?["Type"] as? String == "linked")
         #expect(restoredDisplays?["internal"]?["Desktop"] == nil)
+    }
+
+    @Test func reselectsVideoAfterMacOSNormalizesSavedSelections() throws {
+        let apple = try section("apple")
+        let lumen = try section("lumen")
+        let previous: [String: Any] = [
+            "SystemDefault": ["Type": "linked", "Linked": apple],
+            "AllSpacesAndDisplays": ["Type": "idle", "Idle": apple]
+        ]
+        let current: [String: Any] = [
+            "SystemDefault": ["Type": "individual", "Desktop": lumen, "Idle": lumen],
+            "AllSpacesAndDisplays": ["Type": "linked", "Linked": lumen]
+        ]
+        let restored = try #require(try LockScreenVideoManager.restoringWallpaperSections(
+            in: current, from: previous, assetID: "lumen") as? [String: Any])
+        #expect(NSDictionary(dictionary: restored).isEqual(to: previous))
+
+        let configuration = try PropertyListSerialization.data(fromPropertyList: ["assetID": "lumen"], format: .binary, options: 0)
+        let updated = try LockScreenVideoManager.selectingWallpaper(in: restored, configuration: configuration,
+            desktopOptions: Data(), idleOptions: Data(), targetDisplayIDs: ["internal"], allDisplays: true)
+        #expect(LockScreenVideoManager.wallpaperSelectionMatches("lumen", in: updated, targetDisplayIDs: ["internal"], allDisplays: true))
     }
 
     @Test func restorationPreservesUserChangesAndNewSpaces() throws {

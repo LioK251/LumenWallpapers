@@ -2,19 +2,63 @@ import SwiftUI
 import AppKit
 
 @MainActor
-final class LumenApplicationDelegate: NSObject, NSApplicationDelegate {
-    var reopenMainWindow: (() -> Void)?
-    var handoffWallpaperOnQuit: (() async -> Bool)?
+final class LumenApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let model = WallpaperModel()
+    private var mainWindow: NSWindow?
     private var terminationPending = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        model.startDesktopWallpaper()
+    }
+
+    func showMainWindow(tab: String? = nil) {
+        if let tab { model.activeTab = tab }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.unhide(nil)
+        let window: NSWindow
+        if let mainWindow {
+            window = mainWindow
+        } else {
+            window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered, defer: false
+            )
+            window.title = "Lumen"
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.contentMinSize = NSSize(width: 1080, height: 720)
+            window.isReleasedWhenClosed = false
+            window.isRestorable = false
+            window.delegate = self
+            window.contentViewController = NSHostingController(rootView: MainWindowRoot(model: model)
+                .frame(minWidth: 1080, minHeight: 720)
+                .preferredColorScheme(.dark))
+            if !window.setFrameUsingName("LumenMain") { window.center() }
+            window.setFrameAutosaveName("LumenMain")
+            mainWindow = window
+        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        mainWindow = nil
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminationPending else { return .terminateLater }
-        guard let handoffWallpaperOnQuit else { return .terminateNow }
         terminationPending = true
         Task {
-            let shouldQuit = await handoffWallpaperOnQuit()
+            let shouldQuit = await model.handoffWallpaperOnQuit()
             terminationPending = false
-            if !shouldQuit { reopenMainWindow?() }
+            if !shouldQuit { showMainWindow() }
             sender.reply(toApplicationShouldTerminate: shouldQuit)
         }
         return .terminateLater
@@ -24,54 +68,38 @@ final class LumenApplicationDelegate: NSObject, NSApplicationDelegate {
         _ sender: NSApplication,
         hasVisibleWindows flag: Bool
     ) -> Bool {
-        reopenMainWindow?()
-        return true
+        showMainWindow()
+        return false
     }
 }
 
 @main
 struct LumenWallpapersApp: App {
     @NSApplicationDelegateAdaptor(LumenApplicationDelegate.self) private var applicationDelegate
-    @StateObject private var model = WallpaperModel()
-    @Environment(\.openWindow) private var openWindow
-
-    private func showMainWindow(tab: String? = nil) {
-        if let tab {
-            model.activeTab = tab
-        }
-        NSApp.unhide(nil)
-        openWindow(id: "main")
-        DispatchQueue.main.async {
-            NSApp.activate(ignoringOtherApps: true)
-        }
-    }
 
     var body: some Scene {
-        Window("Lumen", id: "main") {
-            MainWindowRoot(model: model, applicationDelegate: applicationDelegate)
-                .frame(minWidth: 1080, minHeight: 720)
-                .preferredColorScheme(.dark)
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
-
         MenuBarExtra("Lumen", systemImage: "sparkles") {
-            Button(model.isPlaying ? "Pause Wallpaper" : "Resume Wallpaper") { model.isPlaying.toggle() }
-            Button("Settings") {
-                showMainWindow(tab: "Settings")
-            }
-            Divider()
-            Button("Open Lumen") { showMainWindow() }
-            Button("Quit") { NSApp.terminate(nil) }
+            LumenMenu(model: applicationDelegate.model, applicationDelegate: applicationDelegate)
         }
+    }
+}
+
+private struct LumenMenu: View {
+    @ObservedObject var model: WallpaperModel
+    let applicationDelegate: LumenApplicationDelegate
+
+    var body: some View {
+        Button(model.isPlaying ? "Pause Wallpaper" : "Resume Wallpaper") { model.isPlaying.toggle() }
+        Button("Settings") { applicationDelegate.showMainWindow(tab: "Settings") }
+        Divider()
+        Button("Open Lumen") { applicationDelegate.showMainWindow() }
+        Button("Quit") { NSApp.terminate(nil) }
     }
 }
 
 private struct MainWindowRoot: View {
     @ObservedObject var model: WallpaperModel
     @StateObject private var updates = ReleaseUpdateChecker()
-    let applicationDelegate: LumenApplicationDelegate
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         DashboardView(model: model)
@@ -99,16 +127,6 @@ private struct MainWindowRoot: View {
                 .padding(28)
                 .frame(width: 430)
                 .onAppear { updates.markPresented(release) }
-            }
-            .onAppear {
-                applicationDelegate.handoffWallpaperOnQuit = { await model.handoffWallpaperOnQuit() }
-                applicationDelegate.reopenMainWindow = {
-                    NSApp.unhide(nil)
-                    openWindow(id: "main")
-                    DispatchQueue.main.async {
-                        NSApp.activate(ignoringOtherApps: true)
-                    }
-                }
             }
     }
 }

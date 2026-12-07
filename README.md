@@ -44,6 +44,7 @@ Lumen keeps your desktop calm and alive without subscriptions, accounts, or a cl
 2. Download the latest `Lumen-<version>.dmg`.
 3. Open the DMG and drag **Lumen** to **Applications**.
 4. Launch the app from Applications.
+5. Click the sparkle icon in the menu bar and choose **Open Lumen** or **Settings**. Closing the window leaves your wallpaper playing without a Dock icon.
 
 Release DMGs built with the included script are universal (`arm64` + `x86_64`). Unsigned builds may show a Gatekeeper warning; see [Release signing](#release-signing) for a trusted distribution build.
 
@@ -79,13 +80,13 @@ Click `+` in the top bar or **Import media** in the preview. Lumen copies select
 
 For smooth loops, use a 16:9 or 16:10 clip at 1080p or 4K, around 10–30 seconds long, with matching first and last frames. Wallpaper audio is muted by design.
 
-**Video Wallpaper** uses the selected video on the signed-in lock screen on supported macOS versions. Turn it off in Settings to use a still preview. Procedural scenes and systems without native video support use still previews.
+**Video Wallpaper** uses the selected video on the signed-in lock screen when macOS accepts it. If the selection store is missing, blocked, or unsupported, Lumen shows a diagnostic and keeps the video playing on the desktop without replacing the previous system wallpaper. Turn off Video Wallpaper to use a still preview as the system wallpaper instead.
 
-The **Discover** tab can browse Wallhaven images and, when a Pexels API key is configured, Pexels videos. Downloading a card adds it to **My Library**, immediately applies it as the wallpaper, and leaves the card clickable for switching back to it later. Hover over a downloaded card to remove it from the library. The Home recommendations row is populated from shuffled API results when they are available.
+The **Discover** tab can browse Wallhaven images and, when a Pexels API key is configured, Pexels videos. Downloading a card adds it to **My Library**, immediately applies it as the wallpaper, and leaves the card clickable for switching back to it later. Hover over a downloaded card to remove it from the library. Search by title or category directly in **My Library**. The Home recommendations row is populated from shuffled API results when they are available.
 
 The Settings tab also includes battery-aware quality reduction, automatic pause for full-screen apps or sustained CPU load, Retina rendering, and launch-at-login. These preferences are stored locally. When the Mac or its displays sleep, Lumen pauses playback and hides its wallpaper windows while keeping the renderers available for a smooth resume after wake.
 
-When you quit Lumen, it saves the selected wallpaper as the macOS desktop image. For a playing video or procedural wallpaper, the **Keep Animating After Quit** setting also starts a small background helper so the scene keeps moving. Reopening Lumen stops the helper and returns rendering to the app. Turn the setting off if you prefer a still image after quitting. Enable **Launch at Login** if you also want Lumen to resume live wallpaper after signing in again.
+When you choose **Quit**, Lumen preserves the selected system wallpaper where macOS allows it. For a playing video or procedural wallpaper, **Keep Animating After Quit** starts a small wallpaper-only helper. Reopening Lumen stops the helper and returns rendering to the app. Enable **Launch at Login** to resume your live wallpaper in the menu bar when you sign in.
 
 Only import media you created yourself or have permission to use. Good sources for openly licensed material include [Pexels](https://www.pexels.com/), [Pixabay](https://pixabay.com/), [Mixkit](https://mixkit.co/), [NASA media](https://images.nasa.gov/), and [Wikimedia Commons](https://commons.wikimedia.org/).
 
@@ -96,7 +97,7 @@ Only import media you created yourself or have permission to use. Good sources f
 ```sh
 export DEVELOPER_ID_APPLICATION="Developer ID Application: Your Name (TEAMID)"
 export KEYCHAIN_PROFILE="lumen-notary"
-./scripts/build-release.sh 0.1.9
+./scripts/build-release.sh 0.2.0
 ```
 
 Create the `notarytool` keychain profile once with `xcrun notarytool store-credentials`. The script signs with hardened runtime, submits the DMG for notarization, and staples the ticket. A notarized, Developer ID-signed DMG is what gives users the normal “open” experience without an unidentified-developer warning.
