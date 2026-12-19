@@ -254,7 +254,7 @@ private struct SettingsSpeedRow: View {
                     .foregroundStyle(.white.opacity(0.55))
             }
             Spacer(minLength: 14)
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if abs(speed - 1.0) > 0.01 {
                     Button("Reset") { speed = 1.0 }
                         .buttonStyle(.plain)
@@ -264,12 +264,19 @@ private struct SettingsSpeedRow: View {
                         .background(.white.opacity(0.12), in: Capsule())
                         .help("Reset speed to 1×")
                 }
-                Slider(value: $speed, in: 0.5...2.0, step: 0.25)
-                    .frame(width: 140)
-                    .accessibilityLabel("Playback speed")
+                Slider(
+                    value: Binding(
+                        get: { speed },
+                        set: { speed = (Foundation.round($0 * 4) / 4) }
+                    ),
+                    in: 0.5...2.0
+                )
+                .controlSize(.small)
+                .frame(width: 140)
+                .accessibilityLabel("Playback speed")
                 Text(String(format: "%.2g×", speed))
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .frame(minWidth: 34, alignment: .trailing)
+                    .frame(width: 36, alignment: .trailing)
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
@@ -305,14 +312,29 @@ private struct SettingsPickerRow: View {
                     .foregroundStyle(.white.opacity(0.55))
             }
             Spacer(minLength: 14)
-            Picker(title, selection: $selection) {
+            HStack(spacing: 2) {
                 ForEach(VideoScaleMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
+                    let isSelected = selection == mode
+                    Button {
+                        selection = mode
+                    } label: {
+                        Text(mode.label)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white.opacity(isSelected ? 1 : 0.72))
+                            .frame(minWidth: 44, minHeight: 24)
+                            .padding(.horizontal, 6)
+                            .background(
+                                isSelected ? Color.accentColor : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+            .padding(2)
+            .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.12)))
         }
         .padding(.vertical, 13)
         .overlay(alignment: .bottom) {

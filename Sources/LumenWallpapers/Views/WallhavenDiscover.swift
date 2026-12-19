@@ -10,12 +10,29 @@ struct DiscoverView: View {
                 Text("Discover")
                     .font(.system(size: 28, weight: .semibold, design: .rounded))
                 Spacer()
-                Picker("Wallpaper source", selection: $model.discoverSource) {
-                    ForEach(DiscoverSource.allCases) { Text($0.rawValue).tag($0) }
+                HStack(spacing: 2) {
+                    ForEach(DiscoverSource.allCases) { source in
+                        let isSelected = model.discoverSource == source
+                        Button {
+                            model.discoverSource = source
+                        } label: {
+                            Text(source.rawValue)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(isSelected ? 1 : 0.72))
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 28)
+                                .background(
+                                    isSelected ? Color.white.opacity(0.2) : Color.clear,
+                                    in: Capsule()
+                                )
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .padding(3)
+                .background(.black.opacity(0.28), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.14)))
             }
 
             switch model.discoverSource {
