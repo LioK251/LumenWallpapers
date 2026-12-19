@@ -26,7 +26,7 @@ struct DashboardView: View {
             VStack(spacing: 0) {
                 TopGlassBar(model: model, showImportHelp: $showImportHelp)
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 32) {
+                    VStack(alignment: .leading, spacing: 26) {
                         if model.activeTab == "Home" {
                             HeroShowcase(model: model)
                             if !model.recommendations.isEmpty {
@@ -61,7 +61,7 @@ struct DashboardView: View {
                     .transition(.opacity)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.activeTab)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 46)
+                    .padding(.horizontal, 36)
                     .padding(.top, 12)
                     .padding(.bottom, 36)
                 }
@@ -282,9 +282,7 @@ struct TopGlassBar: View {
     @Namespace private var tabNamespace
     @ObservedObject var model: WallpaperModel; @Binding var showImportHelp: Bool
     var body: some View {
-        HStack {
-            Spacer()
-
+        ZStack {
             HStack(spacing: 3) {
                 ForEach(["Home", "Discover", "My Library", "Settings"], id: \.self) { tab in
                     Button(tab) {
@@ -306,43 +304,28 @@ struct TopGlassBar: View {
             .overlay(Capsule().stroke(.white.opacity(0.18)))
             .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
 
-            Spacer()
+            HStack {
+                Spacer()
+                HStack(spacing: 6) {
+                    Button { Task { await model.importWallpaper() } } label: { Image(systemName: "plus") }
+                        .buttonStyle(GlassIconStyle())
+                        .help("Import wallpaper")
+                        .accessibilityLabel("Import wallpaper")
 
-            HStack(spacing: 6) {
-                Menu {
-                    Button {
-                        Task { await model.importWallpaper() }
-                    } label: {
-                        Label("Import Video or Image…", systemImage: "photo.on.rectangle.angled")
-                    }
-                    Button {
-                        Task { await model.importWallpaperEngineFolder() }
-                    } label: {
-                        Label("Import Wallpaper Engine Folder…", systemImage: "folder.badge.plus")
-                    }
-                } label: {
-                    Image(systemName: "plus")
+                    Button { showImportHelp = true } label: { Image(systemName: "questionmark") }
+                        .buttonStyle(GlassIconStyle())
+                        .help("How to add wallpapers")
+                        .accessibilityLabel("How to add wallpapers")
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .buttonStyle(GlassIconStyle())
-                .frame(width: 36, height: 36)
-                .background(.white.opacity(0.09), in: Circle())
-                .help("Import wallpaper or Wallpaper Engine folder")
-                .accessibilityLabel("Import wallpaper")
-
-                Button { showImportHelp = true } label: { Image(systemName: "questionmark") }
-                    .buttonStyle(GlassIconStyle())
-                    .help("How to add wallpapers")
-                    .accessibilityLabel("How to add wallpapers")
+                .padding(4)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.18)))
+                .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
             }
-            .padding(4)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.18)))
-            .shadow(color: .black.opacity(0.18), radius: 16, y: 8)
         }
         .padding(.horizontal, 22)
-        .padding(.top, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 4)
     }
 }
 
@@ -577,17 +560,8 @@ struct LibraryGrid: View {
     var body: some View {
         let wallpapers = model.libraryWallpapers
         VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("My Library")
-                    .font(.system(size: 28, weight: .semibold, design: .rounded))
-                Spacer()
-                Button {
-                    Task { await model.importWallpaperEngineFolder() }
-                } label: {
-                    Label("Import Wallpaper Engine", systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(LiquidButtonStyle())
-            }
+            Text("My Library")
+                .font(.system(size: 28, weight: .semibold, design: .rounded))
 
             WallpaperSearchRow(prompt: "Search My Library", query: $model.librarySearchDraft) {
                 model.runLibrarySearch()

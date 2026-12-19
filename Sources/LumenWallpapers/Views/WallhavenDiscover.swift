@@ -15,7 +15,7 @@ struct DiscoverView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 340)
+                .fixedSize()
             }
 
             switch model.discoverSource {

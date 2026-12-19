@@ -33,10 +33,10 @@ struct SettingsView: View {
     @State private var didClearCaches = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 26) {
-            VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Settings")
-                    .font(.system(size: 34, weight: .semibold, design: .rounded))
+                    .font(.system(size: 32, weight: .semibold, design: .rounded))
                 Text("Control playback, power usage, display quality, and wallpaper sources.")
                     .font(.system(size: 14))
                     .foregroundStyle(.white.opacity(0.62))
@@ -173,7 +173,7 @@ struct SettingsView: View {
                     }
                     .buttonStyle(LiquidButtonStyle())
                 }
-                .padding(.vertical, 14)
+                .padding(.vertical, 13)
             }
 
             SettingsSection(title: "About Lumen") {
@@ -184,7 +184,7 @@ struct SettingsView: View {
                         Label("GitHub", systemImage: "arrow.up.right.square")
                     }
                 }
-                .padding(.vertical, 16)
+                .padding(.vertical, 13)
             }
 
             HStack(spacing: 8) {
@@ -199,8 +199,9 @@ struct SettingsView: View {
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(.white.opacity(0.58))
         }
-        .frame(maxWidth: 760, alignment: .leading)
-        .padding(.top, 34)
+        .frame(maxWidth: 820, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.top, 12)
         .padding(.bottom, 20)
         .task {
             let summary = await model.storageSummary()
@@ -228,7 +229,7 @@ private struct SettingsSection<Content: View>: View {
             VStack(spacing: 0) {
                 content()
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 16)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.12)))
         }
@@ -253,26 +254,26 @@ private struct SettingsSpeedRow: View {
                     .foregroundStyle(.white.opacity(0.55))
             }
             Spacer(minLength: 14)
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                if abs(speed - 1.0) > 0.01 {
+                    Button("Reset") { speed = 1.0 }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.white.opacity(0.12), in: Capsule())
+                        .help("Reset speed to 1×")
+                }
                 Slider(value: $speed, in: 0.5...2.0, step: 0.25)
                     .frame(width: 140)
                     .accessibilityLabel("Playback speed")
                 Text(String(format: "%.2g×", speed))
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .frame(width: 38, alignment: .trailing)
+                    .frame(minWidth: 34, alignment: .trailing)
                     .foregroundStyle(.white.opacity(0.85))
-                if abs(speed - 1.0) > 0.01 {
-                    Button("1×") { speed = 1.0 }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.white.opacity(0.12), in: Capsule())
-                        .help("Reset speed to 1×")
-                }
             }
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 13)
         .overlay(alignment: .bottom) {
             if showDivider {
                 Rectangle()
@@ -311,9 +312,9 @@ private struct SettingsPickerRow: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 140)
+            .fixedSize()
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 13)
         .overlay(alignment: .bottom) {
             if showDivider {
                 Rectangle()
@@ -353,7 +354,7 @@ private struct SettingsTextFieldRow: View {
                 .frame(width: 220, height: 30)
                 .background(.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 13)
         .overlay(alignment: .bottom) {
             if showDivider {
                 Rectangle()
@@ -390,7 +391,7 @@ private struct SettingsToggleRow: View {
                 .toggleStyle(.switch)
                 .accessibilityHint(description)
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 13)
         .overlay(alignment: .bottom) {
             if showDivider {
                 Rectangle()

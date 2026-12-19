@@ -17,23 +17,42 @@ struct WallpaperEngineVideoCandidate: Hashable, Sendable {
     let tags: [String]
 }
 
+struct WallpaperEngineSkippedProject: Hashable, Sendable {
+    let title: String
+    let type: String
+}
+
 struct WallpaperEngineScanResult: Sendable {
     let videos: [WallpaperEngineVideoCandidate]
-    let skippedByType: [String: Int]
+    let skippedProjects: [WallpaperEngineSkippedProject]
     let missingFiles: [String]
 
+    var skippedByType: [String: Int] {
+        var counts: [String: Int] = [:]
+        for item in skippedProjects {
+            counts[item.type, default: 0] += 1
+        }
+        return counts
+    }
+
     var hasAnyProjects: Bool {
-        !videos.isEmpty || !skippedByType.isEmpty || !missingFiles.isEmpty
+        !videos.isEmpty || !skippedProjects.isEmpty || !missingFiles.isEmpty
     }
 
     var summaryNotice: String? {
         var notes: [String] = []
-        if !skippedByType.isEmpty {
+        if skippedProjects.count == 1, let only = skippedProjects.first, videos.isEmpty {
+            if only.type == "scene" {
+                notes.append("\"\(only.title)\" is a Wallpaper Engine Scene (scene.pkg / DirectX shaders) and does not contain a video file. Lumen supports Wallpaper Engine Video wallpapers (.mp4/.mov) — to use a Scene on macOS, export or record it as an MP4 first.")
+            } else {
+                notes.append("\"\(only.title)\" is a Wallpaper Engine \(only.type) item. Lumen natively supports Wallpaper Engine Video wallpapers (.mp4/.mov).")
+            }
+        } else if !skippedProjects.isEmpty {
             let breakdown = skippedByType
                 .sorted { $0.key < $1.key }
                 .map { "\($0.value) \($0.key)" }
                 .joined(separator: ", ")
-            notes.append("Skipped non-video Wallpaper Engine items (\(breakdown)); Lumen natively supports video wallpapers.")
+            notes.append("Skipped non-video Wallpaper Engine items (\(breakdown)); Lumen natively supports Video wallpapers (.mp4/.mov).")
         }
         if !missingFiles.isEmpty {
             notes.append("\(missingFiles.count) Wallpaper Engine item(s) referenced a missing video file.")
@@ -48,7 +67,7 @@ enum WallpaperEngineImporter {
         let projectFiles = discoverProjectFiles(in: directory, fileManager: manager)
 
         var videos: [WallpaperEngineVideoCandidate] = []
-        var skippedByType: [String: Int] = [:]
+        var skippedProjects: [WallpaperEngineSkippedProject] = []
         var missingFiles: [String] = []
 
         for projectURL in projectFiles {
@@ -64,7 +83,7 @@ enum WallpaperEngineImporter {
 
             guard rawType == "video" else {
                 let bucket = rawType.isEmpty ? "unknown" : rawType
-                skippedByType[bucket, default: 0] += 1
+                skippedProjects.append(WallpaperEngineSkippedProject(title: resolvedTitle, type: bucket))
                 continue
             }
 
@@ -86,7 +105,7 @@ enum WallpaperEngineImporter {
 
         return WallpaperEngineScanResult(
             videos: videos,
-            skippedByType: skippedByType,
+            skippedProjects: skippedProjects,
             missingFiles: missingFiles
         )
     }
@@ -109,22 +128,30 @@ enum WallpaperEngineImporter {
             return [direct]
         }
 
-        guard let children = try? fileManager.contentsOfDirectory(
+        var found: [URL] = []
+        if let children = try? fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        var found: [URL] = []
-        for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            guard (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
-            let nested = child.appendingPathComponent("project.json")
-            if fileManager.fileExists(atPath: nested.path) {
-                found.append(nested)
+        ) {
+            for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                guard (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                let nested = child.appendingPathComponent("project.json")
+                if fileManager.fileExists(atPath: nested.path) {
+                    found.append(nested)
+                }
             }
         }
-        return found
+        if !found.isEmpty {
+            return found
+        }
+
+        // If the user selected a subfolder inside a Wallpaper Engine wallpaper (e.g. shaders/), check its parent.
+        let parentProject = directory.deletingLastPathComponent().appendingPathComponent("project.json")
+        if parentProject.standardizedFileURL != direct.standardizedFileURL,
+           fileManager.fileExists(atPath: parentProject.path) {
+            return [parentProject]
+        }
+        return []
     }
 }

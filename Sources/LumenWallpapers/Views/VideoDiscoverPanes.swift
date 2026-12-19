@@ -171,21 +171,12 @@ struct PixabayDiscoverPane: View {
                     Text("Pixabay's free API has thousands of Wallpaper Engine-style abstract loops, neon backgrounds, particles, and 4K nature scenes. Paste a free key into Settings → Discover Sources.")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.6))
-                    HStack(spacing: 10) {
-                        Button {
-                            model.activeTab = "Settings"
-                        } label: {
-                            Label("Open Settings", systemImage: "gearshape")
-                        }
-                        .buttonStyle(LiquidButtonStyle())
-
-                        Button {
-                            Task { await model.importWallpaperEngineFolder() }
-                        } label: {
-                            Label("Import Wallpaper Engine Folder", systemImage: "folder.badge.plus")
-                        }
-                        .buttonStyle(LiquidButtonStyle())
+                    Button {
+                        model.activeTab = "Settings"
+                    } label: {
+                        Label("Open Settings", systemImage: "gearshape")
                     }
+                    .buttonStyle(LiquidButtonStyle())
                 }
                 .padding(18)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))

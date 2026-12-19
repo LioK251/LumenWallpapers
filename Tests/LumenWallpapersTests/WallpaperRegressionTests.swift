@@ -372,6 +372,14 @@ struct WallpaperRegressionTests {
         #expect(scan.skippedByType["scene"] == 1)
         #expect(Set(scan.missingFiles) == ["Missing Video", "Escape"])
         #expect(scan.summaryNotice?.contains("1 scene") == true)
+
+        let shadersDir = sceneDir.appendingPathComponent("shaders", isDirectory: true)
+        try FileManager.default.createDirectory(at: shadersDir, withIntermediateDirectories: true)
+        let childScan = WallpaperEngineImporter.scan(directory: shadersDir)
+        #expect(childScan.videos.isEmpty)
+        #expect(childScan.skippedByType["scene"] == 1)
+        #expect(childScan.summaryNotice?.contains("DirectX Scene") == true)
+        #expect(childScan.summaryNotice?.contains("scene.pkg") == true)
     }
 
     @Test func imageThumbnailCacheDownsamplesLargeImages() throws {
