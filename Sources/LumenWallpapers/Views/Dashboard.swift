@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct DashboardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -7,14 +8,17 @@ struct DashboardView: View {
     @State private var showImportHelp = false
     @State private var renameTarget: Wallpaper?
     @State private var removeTarget: Wallpaper?
+    @State private var isDropTargeted = false
 
     var body: some View {
         ZStack {
             FullscreenWallpaperBackground(
                 wallpaper: model.previewWallpaper,
-                isPlaying: model.effectiveIsPlaying,
+                isPlaying: model.effectiveIsPlaying && model.isMainWindowVisible,
                 reducedQuality: model.isReducedQualityActive,
-                retinaRendering: model.retinaRendering
+                retinaRendering: model.retinaRendering,
+                playbackSpeed: model.playbackSpeed,
+                videoScaleMode: model.videoScaleMode
             )
             Color.black.opacity(0.12)
                 .ignoresSafeArea()
@@ -25,12 +29,25 @@ struct DashboardView: View {
                     VStack(alignment: .leading, spacing: 32) {
                         if model.activeTab == "Home" {
                             HeroShowcase(model: model)
-                            if model.recommendations.isEmpty {
-                                WallpaperRow(title: "Recommended for you", wallpapers: Array(model.wallpapers.prefix(6)), model: model, onRename: { renameTarget = $0 }, onRemove: { removeTarget = $0 })
-                            } else {
+                            if !model.recommendations.isEmpty {
                                 RecommendationRow(model: model, recommendations: model.recommendations)
                             }
-                            WallpaperRow(title: "My media", wallpapers: model.wallpapers.filter { $0.kind != .procedural }, model: model, emptyText: "Import a video or image to start your library", onRename: { renameTarget = $0 }, onRemove: { removeTarget = $0 })
+                            WallpaperRow(
+                                title: "Built-in scenes",
+                                wallpapers: model.builtInWallpapers,
+                                model: model,
+                                showSeeAll: false,
+                                onRename: { renameTarget = $0 },
+                                onRemove: { removeTarget = $0 }
+                            )
+                            WallpaperRow(
+                                title: "My media",
+                                wallpapers: model.wallpapers.filter { $0.kind != .procedural },
+                                model: model,
+                                emptyText: "Import a video, image, or Wallpaper Engine folder (or drag & drop here) to start your library",
+                                onRename: { renameTarget = $0 },
+                                onRemove: { removeTarget = $0 }
+                            )
                             PerformanceBar(model: model)
                         } else if model.activeTab == "Discover" {
                             DiscoverView(model: model)
@@ -50,6 +67,28 @@ struct DashboardView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
+
+            if isDropTargeted {
+                ZStack {
+                    Color.black.opacity(0.45).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        Image(systemName: "arrow.down.doc.fill")
+                            .font(.system(size: 36, weight: .semibold))
+                            .foregroundStyle(.cyan)
+                        Text("Drop videos, images, or Wallpaper Engine folders to import")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 22)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(.cyan.opacity(0.6), lineWidth: 1.5))
+                }
+                .transition(.opacity)
+                .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleFileDrop(providers)
         }
         .alert("Lumen", isPresented: Binding(get: { model.importError != nil }, set: { if !$0 { model.importError = nil } })) { Button("OK") {} } message: { Text(model.importError ?? "") }
         .alert("Remove wallpaper?", isPresented: Binding(get: { removeTarget != nil }, set: { if !$0 { removeTarget = nil } })) {
@@ -68,7 +107,37 @@ struct DashboardView: View {
                 renameTarget = nil
             }
         }
-        .task { model.refreshRecommendations() }
+        .task {
+            if model.recommendations.isEmpty {
+                model.refreshRecommendations()
+            }
+        }
+    }
+
+    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !matching.isEmpty else { return false }
+        Task {
+            var urls: [URL] = []
+            for provider in matching {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        if let data = item as? Data, let decoded = URL(dataRepresentation: data, relativeTo: nil) {
+                            continuation.resume(returning: decoded)
+                        } else if let direct = item as? URL {
+                            continuation.resume(returning: direct)
+                        } else {
+                            continuation.resume(returning: nil)
+                        }
+                    }
+                }
+                if let url { urls.append(url) }
+            }
+            if !urls.isEmpty {
+                await model.importURLs(urls)
+            }
+        }
+        return true
     }
 }
 
@@ -86,12 +155,23 @@ struct FullscreenWallpaperBackground: View {
     let isPlaying: Bool
     let reducedQuality: Bool
     let retinaRendering: Bool
+    let playbackSpeed: Double
+    let videoScaleMode: VideoScaleMode
 
-    init(wallpaper: Wallpaper, isPlaying: Bool, reducedQuality: Bool, retinaRendering: Bool) {
+    init(
+        wallpaper: Wallpaper,
+        isPlaying: Bool,
+        reducedQuality: Bool,
+        retinaRendering: Bool,
+        playbackSpeed: Double = 1.0,
+        videoScaleMode: VideoScaleMode = .fill
+    ) {
         self.wallpaper = wallpaper
         self.isPlaying = isPlaying
         self.reducedQuality = reducedQuality
         self.retinaRendering = retinaRendering
+        self.playbackSpeed = playbackSpeed
+        self.videoScaleMode = videoScaleMode
         _layers = State(initialValue: [wallpaper])
     }
 
@@ -159,9 +239,21 @@ struct FullscreenWallpaperBackground: View {
     @ViewBuilder
     private func media(for item: Wallpaper, onReady: (() -> Void)?) -> some View {
         if item.kind == .procedural {
-            LiveWallpaperCanvas(wallpaper: item, isPlaying: isPlaying, reducedQuality: reducedQuality)
+            LiveWallpaperCanvas(
+                wallpaper: item,
+                isPlaying: isPlaying,
+                reducedQuality: reducedQuality,
+                playbackSpeed: playbackSpeed
+            )
         } else if item.kind == .video, let url = item.url {
-            VideoWallpaperView(url: url, isPlaying: isPlaying, reducedQuality: reducedQuality, onReady: onReady)
+            VideoWallpaperView(
+                url: url,
+                isPlaying: isPlaying,
+                reducedQuality: reducedQuality,
+                playbackSpeed: playbackSpeed,
+                videoGravity: videoScaleMode.videoGravity,
+                onReady: onReady
+            )
         } else if let url = item.url {
             WallpaperPreviewImage(image: WallpaperImageCache.image(for: url) ?? NSImage())
         } else {
@@ -217,10 +309,28 @@ struct TopGlassBar: View {
             Spacer()
 
             HStack(spacing: 6) {
-                Button { Task { await model.importWallpaper() } } label: { Image(systemName: "plus") }
-                    .buttonStyle(GlassIconStyle())
-                    .help("Import wallpaper")
-                    .accessibilityLabel("Import wallpaper")
+                Menu {
+                    Button {
+                        Task { await model.importWallpaper() }
+                    } label: {
+                        Label("Import Video or Image…", systemImage: "photo.on.rectangle.angled")
+                    }
+                    Button {
+                        Task { await model.importWallpaperEngineFolder() }
+                    } label: {
+                        Label("Import Wallpaper Engine Folder…", systemImage: "folder.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .buttonStyle(GlassIconStyle())
+                .frame(width: 36, height: 36)
+                .background(.white.opacity(0.09), in: Circle())
+                .help("Import wallpaper or Wallpaper Engine folder")
+                .accessibilityLabel("Import wallpaper")
+
                 Button { showImportHelp = true } label: { Image(systemName: "questionmark") }
                     .buttonStyle(GlassIconStyle())
                     .help("How to add wallpapers")
@@ -288,6 +398,7 @@ struct WallpaperRow: View {
     let wallpapers: [Wallpaper]
     @ObservedObject var model: WallpaperModel
     var emptyText: String? = nil
+    var showSeeAll: Bool = true
     let onRename: (Wallpaper) -> Void
     let onRemove: (Wallpaper) -> Void
     var body: some View {
@@ -295,7 +406,7 @@ struct WallpaperRow: View {
             HStack {
                 Text(title).font(.system(size: 22, weight: .semibold, design: .rounded))
                 Spacer()
-                if !wallpapers.isEmpty {
+                if showSeeAll && !wallpapers.isEmpty {
                     Button {
                         model.activeTab = "My Library"
                     } label: {
@@ -365,13 +476,27 @@ struct RecommendationCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let recommendation: DiscoverRecommendation
     @ObservedObject var model: WallpaperModel
-    @State private var isDownloading = false
     @State private var isHovered = false
+
+    private var downloadKey: String {
+        switch recommendation {
+        case .image(let item): return "wallhaven-\(item.id)"
+        case .pexels(let item): return "pexels-\(item.id)"
+        case .pixabay(let item): return "pixabay-\(item.id)"
+        case .nasa(let item): return "nasa-\(item.id)"
+        }
+    }
+
+    private var isDownloading: Bool {
+        model.isDownloading(key: downloadKey)
+    }
 
     private var downloadedWallpaper: Wallpaper? {
         switch recommendation {
         case .image(let item): return model.wallpaperForWallhaven(item)
-        case .video(let item): return model.wallpaperForPexels(item)
+        case .pexels(let item): return model.wallpaperForPexels(item)
+        case .pixabay(let item): return model.wallpaperForPixabay(item)
+        case .nasa(let item): return model.wallpaperForNASA(item)
         }
     }
 
@@ -379,16 +504,19 @@ struct RecommendationCard: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomTrailing) {
                 Button(action: useWallpaper) {
-                    AsyncImage(url: recommendation.previewURL, transaction: Transaction(animation: reduceMotion ? nil : .easeOut(duration: 0.18))) { phase in
-                        switch phase {
-                        case .success(let image): image.resizable().scaledToFill()
-                        case .failure: Color.black.opacity(0.3)
-                        default: Color.black.opacity(0.2).overlay(ProgressView().controlSize(.small))
+                    CachedAsyncImage(url: recommendation.previewURL)
+                        .frame(width: 220, height: 132)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .contentShape(RoundedRectangle(cornerRadius: 16))
+                        .overlay(alignment: .topLeading) {
+                            if recommendation.isVideo {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(7)
+                                    .background(.black.opacity(0.5), in: Circle())
+                                    .padding(9)
+                            }
                         }
-                    }
-                    .frame(width: 220, height: 132)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .contentShape(RoundedRectangle(cornerRadius: 16))
                 }
                 .buttonStyle(.plain)
                 .disabled(isDownloading)
@@ -413,6 +541,7 @@ struct RecommendationCard: View {
             Text(recommendation.subtitle)
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.56))
+                .lineLimit(1)
         }
         .frame(width: 220, alignment: .leading)
         .scaleEffect(reduceMotion ? 1 : (isHovered ? 1.015 : 1))
@@ -423,17 +552,17 @@ struct RecommendationCard: View {
 
     private func useWallpaper() {
         guard !isDownloading else { return }
-        isDownloading = true
         Task {
             if let downloadedWallpaper {
                 _ = await model.select(downloadedWallpaper)
             } else {
                 switch recommendation {
                 case .image(let item): _ = await model.downloadWallhaven(item)
-                case .video(let item): _ = await model.downloadPexelsVideo(item)
+                case .pexels(let item): _ = await model.downloadPexelsVideo(item)
+                case .pixabay(let item): _ = await model.downloadPixabayVideo(item)
+                case .nasa(let item): _ = await model.downloadNASAVideo(item)
                 }
             }
-            isDownloading = false
         }
     }
 }
@@ -448,8 +577,17 @@ struct LibraryGrid: View {
     var body: some View {
         let wallpapers = model.libraryWallpapers
         VStack(alignment: .leading, spacing: 18) {
-            Text("My Library")
-                .font(.system(size: 28, weight: .semibold, design: .rounded))
+            HStack {
+                Text("My Library")
+                    .font(.system(size: 28, weight: .semibold, design: .rounded))
+                Spacer()
+                Button {
+                    Task { await model.importWallpaperEngineFolder() }
+                } label: {
+                    Label("Import Wallpaper Engine", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(LiquidButtonStyle())
+            }
 
             WallpaperSearchRow(prompt: "Search My Library", query: $model.librarySearchDraft) {
                 model.runLibrarySearch()
@@ -458,7 +596,7 @@ struct LibraryGrid: View {
             if wallpapers.isEmpty {
                 Text(model.wallpapers.contains { $0.kind != .procedural }
                      ? "No wallpapers match your search"
-                     : "Import a video or image to start your library")
+                     : "Import a video, image, or Wallpaper Engine folder to start your library")
                     .font(.system(size: 14))
                     .foregroundStyle(.white.opacity(0.58))
                     .padding(.vertical, 32)
@@ -492,16 +630,20 @@ struct WallpaperCard: View {
     var body: some View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 8) {
-                ZStack(alignment: .topTrailing) {
+                ZStack {
                     Group {
                         if wallpaper.kind == .video, let url = wallpaper.url {
                             VideoPosterView(url: url)
+                        } else if wallpaper.kind == .image, let url = wallpaper.url {
+                            ImageThumbnailView(url: url)
                         } else {
                             WallpaperMediaView(wallpaper: wallpaper, isPlaying: false, reducedQuality: true)
                         }
                     }
                     .frame(width: 220, height: 132)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .overlay(alignment: .topLeading) {
                     if wallpaper.kind == .video {
                         Image(systemName: "play.fill")
                             .font(.system(size: 10, weight: .bold))
@@ -509,6 +651,8 @@ struct WallpaperCard: View {
                             .background(.black.opacity(0.48), in: Circle())
                             .padding(9)
                     }
+                }
+                .overlay(alignment: .topTrailing) {
                     if isSelected {
                         Image(systemName: "checkmark")
                             .font(.system(size: 10, weight: .bold))

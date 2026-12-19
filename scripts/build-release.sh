@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.2.0}"
-BUILD_NUMBER=9
+VERSION="${1:-0.2.1}"
+BUILD_NUMBER=10
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)*([.-][0-9A-Za-z.-]+)?$ ]]; then
   echo "Version must look like 0.2.0 or 0.2.0-beta.1" >&2
   exit 1

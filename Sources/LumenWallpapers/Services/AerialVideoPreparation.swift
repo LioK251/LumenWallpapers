@@ -90,7 +90,7 @@ enum AerialVideoPreparation {
         guard reader.canAdd(read) else { throw LockScreenVideoError.incompatibleVideo }
         reader.add(read)
         let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
-        let write = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        var outputSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
             AVVideoCompressionPropertiesKey: [
@@ -99,7 +99,11 @@ enum AerialVideoPreparation {
                 kVTCompressionPropertyKey_BaseLayerFrameRate as String: max(1, frameRate / 2),
                 AVVideoAllowFrameReorderingKey: true
             ]
-        ])
+        ]
+        if let colorProperties = await colorProperties(for: track) {
+            outputSettings[AVVideoColorPropertiesKey] = colorProperties
+        }
+        let write = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
         write.transform = transform
         guard writer.canAdd(write) else { throw LockScreenVideoError.incompatibleVideo }
         writer.add(write)
@@ -124,6 +128,26 @@ enum AerialVideoPreparation {
             writer.cancelWriting()
             throw error
         }
+    }
+
+    private static func colorProperties(for track: AVAssetTrack) async -> [String: Any]? {
+        guard let formats = try? await track.load(.formatDescriptions),
+              let description = formats.first,
+              let extensions = CMFormatDescriptionGetExtensions(description) as? [CFString: Any] else {
+            return nil
+        }
+        var properties: [String: Any] = [:]
+        if let primaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String {
+            properties[AVVideoColorPrimariesKey] = primaries
+        }
+        if let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String {
+            properties[AVVideoTransferFunctionKey] = transfer
+        }
+        if let matrix = extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String {
+            properties[AVVideoYCbCrMatrixKey] = matrix
+        }
+        guard properties.count == 3 else { return nil }
+        return properties
     }
 
     // Read sample-group atoms, avoiding matches inside compressed video bytes.

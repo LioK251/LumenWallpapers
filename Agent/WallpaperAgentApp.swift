@@ -25,6 +25,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     private let controller = DesktopWallpaperController()
     private let sampler = SystemPerformanceSampler()
     private var configuration: WallpaperAgentConfiguration?
+    private var lastConfigModDate: Date?
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var isOnBattery = false
@@ -60,6 +61,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
             configuration = try WallpaperAgentConfiguration.load(from: configurationURL)
+            lastConfigModDate = configModificationDate()
         } catch {
             NSApp.terminate(nil)
             return
@@ -118,30 +120,48 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.tick() }
         }
+        timer.tolerance = 0.5
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         tick()
     }
 
-    private func tick() {
+    private func configModificationDate() -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: configurationURL.path)[.modificationDate]) as? Date
+    }
+
+    private func reloadConfigurationIfChanged() -> (valid: Bool, changed: Bool) {
+        guard let modDate = configModificationDate() else { return (false, false) }
+        if modDate == lastConfigModDate, let current = configuration {
+            return (current.canAnimate && current.sessionID == sessionID, false)
+        }
         guard let updated = try? WallpaperAgentConfiguration.load(from: configurationURL),
               updated.canAnimate, updated.sessionID == sessionID else {
+            return (false, false)
+        }
+        lastConfigModDate = modDate
+        let changed = updated != configuration
+        configuration = updated
+        return (true, changed)
+    }
+
+    private func tick() {
+        let status = reloadConfigurationIfChanged()
+        guard status.valid else {
             NSApp.terminate(nil)
             return
         }
-        let configurationChanged = updated != configuration
-        configuration = updated
         if parentPID > 0, kill(parentPID, 0) == 0 { return }
         if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.lumen.wallpapers").isEmpty {
             NSApp.terminate(nil)
             return
         }
         guard flock(lockDescriptor, LOCK_EX | LOCK_NB) == 0 else { return }
-        if !isActive || configurationChanged {
+        if !isActive || status.changed {
             isActive = true
             sync()
         }
-        guard !isSampling else { return }
+        guard !isSampling, !isSystemSleeping, !areScreensSleeping else { return }
         isSampling = true
         Task {
             let sample = await sampler.sample()
@@ -155,9 +175,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func sync() {
-        guard isActive, let configuration,
-              let latest = try? WallpaperAgentConfiguration.load(from: configurationURL),
-              latest.canAnimate, latest.sessionID == sessionID else { return }
+        guard isActive, reloadConfigurationIfChanged().valid, let configuration else { return }
         controller.apply(
             wallpaper: configuration.wallpaper,
             isPlaying: configuration.isPlaying
@@ -168,6 +186,8 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             display: configuration.display,
             reducedQuality: configuration.reduceQualityOnBattery && isOnBattery,
             retinaRendering: configuration.retinaRendering,
+            playbackSpeed: configuration.playbackSpeed,
+            videoScaleMode: configuration.videoScaleMode,
             isSuspended: isSystemSleeping || areScreensSleeping
         )
     }

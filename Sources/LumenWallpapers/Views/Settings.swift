@@ -28,13 +28,16 @@ struct PerformanceBar: View {
 
 struct SettingsView: View {
     @ObservedObject var model: WallpaperModel
+    @State private var libraryBytes: Int64 = 0
+    @State private var cacheBytes: Int64 = 0
+    @State private var didClearCaches = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             VStack(alignment: .leading, spacing: 7) {
                 Text("Settings")
                     .font(.system(size: 34, weight: .semibold, design: .rounded))
-                Text("Control playback, power usage, and display quality.")
+                Text("Control playback, power usage, display quality, and wallpaper sources.")
                     .font(.system(size: 14))
                     .foregroundStyle(.white.opacity(0.62))
             }
@@ -46,6 +49,13 @@ struct SettingsView: View {
                     symbol: "play.fill",
                     isOn: $model.isPlaying
                 )
+                SettingsSpeedRow(speed: $model.playbackSpeed)
+                SettingsPickerRow(
+                    title: "Video scaling",
+                    description: "Fill crops edges to cover the whole display; Fit shows the entire frame.",
+                    symbol: "aspectratio",
+                    selection: $model.videoScaleMode
+                )
                 SettingsToggleRow(
                     title: "Pause when an app is full-screen",
                     description: "Pause while another app uses a full-screen window.",
@@ -56,7 +66,8 @@ struct SettingsView: View {
                     title: "Pause on high CPU usage",
                     description: "Pause after sustained system CPU usage above 80%.",
                     symbol: "gauge.with.dots.needle.67percent",
-                    isOn: $model.pauseOnHighCPU
+                    isOn: $model.pauseOnHighCPU,
+                    showDivider: false
                 )
             }
 
@@ -71,7 +82,8 @@ struct SettingsView: View {
                     title: "Retina rendering",
                     description: "Render wallpaper windows at the display's native scale.",
                     symbol: "sparkles",
-                    isOn: $model.retinaRendering
+                    isOn: $model.retinaRendering,
+                    showDivider: false
                 )
             }
 
@@ -84,8 +96,15 @@ struct SettingsView: View {
                     text: $model.wallhavenAPIKey
                 )
                 SettingsTextFieldRow(
+                    title: "Pixabay API Key",
+                    description: "Free key from pixabay.com/api/docs — unlocks looping 4K & abstract videos.",
+                    symbol: "film.stack",
+                    placeholder: "Paste your Pixabay API key",
+                    text: $model.pixabayAPIKey
+                )
+                SettingsTextFieldRow(
                     title: "Pexels API Key",
-                    description: "Free key from pexels.com/api — powers video results in the Discover tab.",
+                    description: "Free key from pexels.com/api — powers Pexels 4K video results.",
                     symbol: "video.badge.plus",
                     placeholder: "Paste your Pexels API key",
                     text: $model.pexelsAPIKey
@@ -94,7 +113,8 @@ struct SettingsView: View {
                     title: "Include NSFW image results",
                     description: "Allow Wallhaven searches to include NSFW and sketchy content.",
                     symbol: "eye.trianglebadge.exclamationmark",
-                    isOn: $model.allowNSFWSearch
+                    isOn: $model.allowNSFWSearch,
+                    showDivider: false
                 )
             }
 
@@ -121,8 +141,39 @@ struct SettingsView: View {
                     isOn: Binding(
                         get: { model.launchAtLoginEnabled },
                         set: { model.setLaunchAtLogin($0) }
-                    )
+                    ),
+                    showDivider: false
                 )
+            }
+
+            SettingsSection(title: "Storage & Caches") {
+                HStack(spacing: 14) {
+                    Image(systemName: "internaldrive")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 24)
+                        .foregroundStyle(.cyan)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Local library & thumbnails")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("Library: \(formattedBytes(libraryBytes))  •  Caches: \(formattedBytes(cacheBytes))")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    Spacer(minLength: 14)
+                    Button(didClearCaches ? "Cleared" : "Clear Caches") {
+                        model.clearCaches()
+                        didClearCaches = true
+                        Task {
+                            let summary = await model.storageSummary()
+                            libraryBytes = summary.libraryBytes
+                            cacheBytes = summary.cacheBytes
+                            try? await Task.sleep(for: .seconds(1.5))
+                            didClearCaches = false
+                        }
+                    }
+                    .buttonStyle(LiquidButtonStyle())
+                }
+                .padding(.vertical, 14)
             }
 
             SettingsSection(title: "About Lumen") {
@@ -151,6 +202,15 @@ struct SettingsView: View {
         .frame(maxWidth: 760, alignment: .leading)
         .padding(.top, 34)
         .padding(.bottom, 20)
+        .task {
+            let summary = await model.storageSummary()
+            libraryBytes = summary.libraryBytes
+            cacheBytes = summary.cacheBytes
+        }
+    }
+
+    private func formattedBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }
 
@@ -175,12 +235,102 @@ private struct SettingsSection<Content: View>: View {
     }
 }
 
+private struct SettingsSpeedRow: View {
+    @Binding var speed: Double
+    var showDivider: Bool = true
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "speedometer")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 24)
+                .foregroundStyle(.cyan)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Playback speed")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("Adjust animation and video playback rate (0.5× to 2.0×).")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            Spacer(minLength: 14)
+            HStack(spacing: 10) {
+                Slider(value: $speed, in: 0.5...2.0, step: 0.25)
+                    .frame(width: 140)
+                    .accessibilityLabel("Playback speed")
+                Text(String(format: "%.2g×", speed))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .frame(width: 38, alignment: .trailing)
+                    .foregroundStyle(.white.opacity(0.85))
+                if abs(speed - 1.0) > 0.01 {
+                    Button("1×") { speed = 1.0 }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.white.opacity(0.12), in: Capsule())
+                        .help("Reset speed to 1×")
+                }
+            }
+        }
+        .padding(.vertical, 14)
+        .overlay(alignment: .bottom) {
+            if showDivider {
+                Rectangle()
+                    .fill(.white.opacity(0.08))
+                    .frame(height: 1)
+            }
+        }
+    }
+}
+
+private struct SettingsPickerRow: View {
+    let title: String
+    let description: String
+    let symbol: String
+    @Binding var selection: VideoScaleMode
+    var showDivider: Bool = true
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 24)
+                .foregroundStyle(.cyan)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold))
+                Text(description)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            Spacer(minLength: 14)
+            Picker(title, selection: $selection) {
+                ForEach(VideoScaleMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 140)
+        }
+        .padding(.vertical, 14)
+        .overlay(alignment: .bottom) {
+            if showDivider {
+                Rectangle()
+                    .fill(.white.opacity(0.08))
+                    .frame(height: 1)
+            }
+        }
+    }
+}
+
 private struct SettingsTextFieldRow: View {
     let title: String
     let description: String
     let symbol: String
     let placeholder: String
     @Binding var text: String
+    var showDivider: Bool = true
 
     var body: some View {
         HStack(spacing: 14) {
@@ -205,9 +355,11 @@ private struct SettingsTextFieldRow: View {
         }
         .padding(.vertical, 14)
         .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(.white.opacity(0.08))
-                .frame(height: 1)
+            if showDivider {
+                Rectangle()
+                    .fill(.white.opacity(0.08))
+                    .frame(height: 1)
+            }
         }
     }
 }
@@ -217,6 +369,7 @@ private struct SettingsToggleRow: View {
     let description: String
     let symbol: String
     @Binding var isOn: Bool
+    var showDivider: Bool = true
 
     var body: some View {
         HStack(spacing: 14) {
@@ -239,14 +392,45 @@ private struct SettingsToggleRow: View {
         }
         .padding(.vertical, 14)
         .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(.white.opacity(0.08))
-                .frame(height: 1)
+            if showDivider {
+                Rectangle()
+                    .fill(.white.opacity(0.08))
+                    .frame(height: 1)
+            }
         }
     }
 }
 
-struct ImportHelpView: View { @Environment(\.dismiss) private var dismiss; var body: some View { VStack(alignment: .leading, spacing: 18) { HStack { Image(systemName: "plus.circle.fill").foregroundStyle(.cyan); Text("Add your own wallpapers").font(.system(size: 21, weight: .semibold, design: .rounded)); Spacer(); Button { dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close import help").keyboardShortcut(.cancelAction) }; Text("Use the + button in the top bar or Import media on the main preview. Lumen copies the selected files into its own library, so you can safely move the originals later.").foregroundStyle(.secondary); Divider(); Text("Supported files").font(.headline); Text("Videos: .mov, .mp4, .m4v, .avi\nImages: .jpg, .jpeg, .png, .heic").foregroundStyle(.secondary); Text("Where to get them").font(.headline); Text("Use videos you created yourself, royalty-free clips from sites such as Pexels, Pixabay, Mixkit, or NASA media, and wallpapers you have permission to use. Avoid copyrighted videos from streaming services or content you do not own.").foregroundStyle(.secondary); Spacer() }.padding(28).frame(width: 470, height: 390).background(.ultraThinMaterial) } }
+struct ImportHelpView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Image(systemName: "plus.circle.fill").foregroundStyle(.cyan)
+                Text("Add your own wallpapers").font(.system(size: 21, weight: .semibold, design: .rounded))
+                Spacer()
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close import help")
+                    .keyboardShortcut(.cancelAction)
+            }
+            Text("Use the + button in the top bar, Import media on the preview, or drag & drop files or Wallpaper Engine folders directly onto the Lumen window. Lumen copies imported files into its private library so moving the originals won't break your collection.")
+                .foregroundStyle(.secondary)
+            Divider()
+            Text("Supported files & Wallpaper Engine").font(.headline)
+            Text("Videos: .mov, .mp4, .m4v, .avi\nImages: .jpg, .jpeg, .png, .heic, .webp\nWallpaper Engine: select a folder with project.json or Steam's workshop/content/431960 directory to import video wallpapers automatically.")
+                .foregroundStyle(.secondary)
+            Text("Where to get more wallpapers").font(.headline)
+            Text("Browse built-in Discover tabs for Wallhaven images, NASA 4K space videos (no API key needed), Pixabay videos, and Pexels videos — or import clips from Mixkit and Wikimedia Commons.")
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(28)
+        .frame(width: 490, height: 420)
+        .background(.ultraThinMaterial)
+    }
+}
 
 struct RenameWallpaperView: View {
     @Environment(\.dismiss) private var dismiss

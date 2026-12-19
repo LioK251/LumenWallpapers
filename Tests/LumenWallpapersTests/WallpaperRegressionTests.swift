@@ -328,15 +328,101 @@ struct WallpaperRegressionTests {
         defer { try? FileManager.default.removeItem(at: copied.deletingLastPathComponent()) }
         #expect(try Data(contentsOf: copied) == Data(contentsOf: output))
         let coordinator = VideoSurface.Coordinator(url: output, reducedQuality: false)
+        #expect(!coordinator.player.preventsDisplaySleepDuringVideoPlayback)
         for _ in 0..<100 where coordinator.player.currentItem == nil {
             try await Task.sleep(for: .milliseconds(5))
         }
         let item = try #require(coordinator.player.currentItem)
-        coordinator.update(url: output, isPlaying: false, reducedQuality: true)
+        coordinator.update(url: output, isPlaying: false, reducedQuality: true, playbackSpeed: 1.5)
         #expect(coordinator.player.currentItem === item)
         #expect(item.preferredMaximumResolution == CGSize(width: 1280, height: 720))
-        coordinator.update(url: output, isPlaying: false, reducedQuality: false)
+        #expect(item.preferredForwardBufferDuration == 2.0)
+        coordinator.update(url: output, isPlaying: false, reducedQuality: false, playbackSpeed: 1.0)
         #expect(coordinator.player.currentItem === item)
         #expect(item.preferredMaximumResolution == .zero)
+    }
+
+    @Test func wallpaperEngineScannerParsesWorkshopVideosAndSkipsScenes() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let videoDir = root.appendingPathComponent("1001", isDirectory: true)
+        let sceneDir = root.appendingPathComponent("1002", isDirectory: true)
+        let missingDir = root.appendingPathComponent("1003", isDirectory: true)
+        let traversalDir = root.appendingPathComponent("1004", isDirectory: true)
+        for dir in [videoDir, sceneDir, missingDir, traversalDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let clipURL = videoDir.appendingPathComponent("loop.mp4")
+        try Data([0, 1, 2]).write(to: clipURL)
+        try Data(#"{"title":"Neon City","type":"video","file":"loop.mp4","tags":["Cyberpunk","Anime"]}"#.utf8)
+            .write(to: videoDir.appendingPathComponent("project.json"))
+        try Data(#"{"title":"DirectX Scene","type":"scene","file":"scene.json"}"#.utf8)
+            .write(to: sceneDir.appendingPathComponent("project.json"))
+        try Data(#"{"title":"Missing Video","type":"video","file":"gone.mp4"}"#.utf8)
+            .write(to: missingDir.appendingPathComponent("project.json"))
+        try Data(#"{"title":"Escape","type":"video","file":"../1001/loop.mp4"}"#.utf8)
+            .write(to: traversalDir.appendingPathComponent("project.json"))
+
+        let scan = WallpaperEngineImporter.scan(directory: root)
+        #expect(scan.videos.count == 1)
+        #expect(scan.videos.first?.title == "Neon City")
+        #expect(scan.videos.first?.tags == ["Cyberpunk", "Anime"])
+        #expect(scan.videos.first?.fileURL.standardizedFileURL == clipURL.standardizedFileURL)
+        #expect(scan.skippedByType["scene"] == 1)
+        #expect(Set(scan.missingFiles) == ["Missing Video", "Escape"])
+        #expect(scan.summaryNotice?.contains("1 scene") == true)
+    }
+
+    @Test func imageThumbnailCacheDownsamplesLargeImages() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("large.png")
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try #require(CGContext(
+            data: nil,
+            width: 1600,
+            height: 900,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(red: 0.1, green: 0.4, blue: 0.8, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1600, height: 900))
+        let cgImage = try #require(context.makeImage())
+        let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let thumb = try #require(ImageThumbnailCache.decodeThumbnail(at: url, maxPixelSize: 440))
+        #expect(max(thumb.width, thumb.height) <= 440)
+    }
+
+    @Test func agentConfigurationDecodesLegacyJSONWithDefaults() throws {
+        let legacyJSON = """
+        {
+            "wallpaper": {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "title": "Cloudline",
+                "subtitle": "Soft sky",
+                "symbol": "cloud.sun.fill",
+                "colors": ["2563EB"],
+                "category": "Sky",
+                "kind": "procedural"
+            },
+            "display": "All Displays",
+            "isPlaying": true,
+            "reduceQualityOnBattery": true,
+            "pauseOnFullscreen": true,
+            "pauseOnHighCPU": true,
+            "retinaRendering": true,
+            "sessionID": "session-1"
+        }
+        """
+        let decoded = try JSONDecoder().decode(WallpaperAgentConfiguration.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.playbackSpeed == 1.0)
+        #expect(decoded.videoScaleMode == .fill)
+        #expect(decoded.canAnimate)
     }
 }

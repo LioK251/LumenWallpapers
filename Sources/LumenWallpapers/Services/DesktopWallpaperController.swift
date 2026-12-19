@@ -2,6 +2,47 @@ import SwiftUI
 import AppKit
 
 @MainActor
+private final class DesktopWallpaperRenderState: ObservableObject {
+    @Published var wallpaper: Wallpaper
+    @Published var isPlaying: Bool
+    @Published var reducedQuality: Bool
+    @Published var playbackSpeed: Double
+    @Published var videoScaleMode: VideoScaleMode
+    @Published var displayScale: CGFloat
+
+    init(
+        wallpaper: Wallpaper,
+        isPlaying: Bool,
+        reducedQuality: Bool,
+        playbackSpeed: Double,
+        videoScaleMode: VideoScaleMode,
+        displayScale: CGFloat
+    ) {
+        self.wallpaper = wallpaper
+        self.isPlaying = isPlaying
+        self.reducedQuality = reducedQuality
+        self.playbackSpeed = playbackSpeed
+        self.videoScaleMode = videoScaleMode
+        self.displayScale = displayScale
+    }
+}
+
+private struct DesktopWallpaperHostView: View {
+    @ObservedObject var state: DesktopWallpaperRenderState
+
+    var body: some View {
+        WallpaperMediaView(
+            wallpaper: state.wallpaper,
+            isPlaying: state.isPlaying,
+            reducedQuality: state.reducedQuality,
+            playbackSpeed: state.playbackSpeed,
+            videoScaleMode: state.videoScaleMode
+        )
+        .environment(\.displayScale, state.displayScale)
+    }
+}
+
+@MainActor
 final class DesktopWallpaperController {
     static func targetScreens(for display: String) -> [NSScreen] {
         let builtInScreen = NSScreen.screens.first(where: \.isBuiltIn)
@@ -17,12 +58,26 @@ final class DesktopWallpaperController {
 
     var onOcclusionChange: ((_ screenKey: String, _ isVisible: Bool) -> Void)?
 
+    private struct AppliedSnapshot: Equatable {
+        let wallpaper: Wallpaper
+        let isPlaying: Bool
+        let reducedQuality: Bool
+        let retinaRendering: Bool
+        let playbackSpeed: Double
+        let videoScaleMode: VideoScaleMode
+        let isSuspended: Bool
+        let screenKeys: [String]
+        let screenFrames: [CGRect]
+    }
+
     private var windows: [NSWindow] = []
-    private var hostViews: [NSHostingView<AnyView>] = []
+    private var hostViews: [NSHostingView<DesktopWallpaperHostView>] = []
+    private var renderStates: [DesktopWallpaperRenderState] = []
     private var windowScreenKeys: [String] = []
     private var occlusionObservers: [NSObjectProtocol] = []
     private var activeWallpaper: Wallpaper?
     private var activeTargetScreenKeys: [String] = []
+    private var lastSnapshot: AppliedSnapshot?
 
     func apply(
         wallpaper: Wallpaper,
@@ -30,31 +85,49 @@ final class DesktopWallpaperController {
         display: String,
         reducedQuality: Bool,
         retinaRendering: Bool,
+        playbackSpeed: Double = 1.0,
+        videoScaleMode: VideoScaleMode = .fill,
         isSuspended: Bool
     ) {
         let screens = Self.targetScreens(for: display)
         let targetScreenKeys = screens.map(\.persistenceKey)
+        let snapshot = AppliedSnapshot(
+            wallpaper: wallpaper,
+            isPlaying: isPlaying,
+            reducedQuality: reducedQuality,
+            retinaRendering: retinaRendering,
+            playbackSpeed: playbackSpeed,
+            videoScaleMode: videoScaleMode,
+            isSuspended: isSuspended,
+            screenKeys: targetScreenKeys,
+            screenFrames: screens.map(\.frame)
+        )
+        if snapshot == lastSnapshot && windows.count == screens.count {
+            return
+        }
+
         let structureChanged = activeWallpaper != wallpaper || activeTargetScreenKeys != targetScreenKeys
 
         // Sleep keeps the window and player objects alive; wake-up only changes visibility.
         if isSuspended {
-            for index in hostViews.indices {
-                guard let screen = windows[index].screen ?? screens.first ?? NSScreen.screens.first else {
-                    hostViews[index].rootView = AnyView(EmptyView())
-                    continue
-                }
-                updateWindow(
+            for index in renderStates.indices {
+                let screen = windows[index].screen ?? screens.first ?? NSScreen.screens.first
+                let scale = retinaRendering ? (screen?.backingScaleFactor ?? 1) : 1
+                updateState(
                     at: index,
                     screen: screen,
                     wallpaper: wallpaper,
                     isPlaying: false,
                     reducedQuality: reducedQuality,
-                    retinaRendering: retinaRendering
+                    playbackSpeed: playbackSpeed,
+                    videoScaleMode: videoScaleMode,
+                    scale: scale
                 )
             }
             removeOcclusionObservers()
             windowScreenKeys.forEach { onOcclusionChange?($0, true) }
             windows.forEach { $0.orderOut(nil) }
+            lastSnapshot = snapshot
             return
         }
 
@@ -64,27 +137,37 @@ final class DesktopWallpaperController {
                 isPlaying: isPlaying,
                 reducedQuality: reducedQuality,
                 retinaRendering: retinaRendering,
+                playbackSpeed: playbackSpeed,
+                videoScaleMode: videoScaleMode,
                 screens: screens,
                 targetScreenKeys: targetScreenKeys
             )
+            lastSnapshot = snapshot
             return
         }
 
+        let wasSuspended = lastSnapshot?.isSuspended ?? false
         for (index, screen) in screens.enumerated() {
-            updateWindow(
+            let scale = retinaRendering ? screen.backingScaleFactor : 1
+            updateState(
                 at: index,
                 screen: screen,
                 wallpaper: wallpaper,
                 isPlaying: isPlaying,
                 reducedQuality: reducedQuality,
-                retinaRendering: retinaRendering
+                playbackSpeed: playbackSpeed,
+                videoScaleMode: videoScaleMode,
+                scale: scale
             )
         }
         installOcclusionObservers()
-        windows.forEach { $0.orderFrontRegardless() }
-        for (window, screenKey) in zip(windows, windowScreenKeys) {
-            onOcclusionChange?(screenKey, window.occlusionState.contains(.visible))
+        if wasSuspended {
+            windows.forEach { $0.orderFrontRegardless() }
+            for (window, screenKey) in zip(windows, windowScreenKeys) {
+                onOcclusionChange?(screenKey, window.occlusionState.contains(.visible))
+            }
         }
+        lastSnapshot = snapshot
     }
 
     private func rebuildWindows(
@@ -92,6 +175,8 @@ final class DesktopWallpaperController {
         isPlaying: Bool,
         reducedQuality: Bool,
         retinaRendering: Bool,
+        playbackSpeed: Double,
+        videoScaleMode: VideoScaleMode,
         screens: [NSScreen],
         targetScreenKeys: [String]
     ) {
@@ -101,6 +186,7 @@ final class DesktopWallpaperController {
         windows.forEach { $0.orderOut(nil) }
         windows.removeAll()
         hostViews.removeAll()
+        renderStates.removeAll()
 
         activeWallpaper = wallpaper
         activeTargetScreenKeys = targetScreenKeys
@@ -118,20 +204,22 @@ final class DesktopWallpaperController {
             window.backgroundColor = .clear
             window.hasShadow = false
             window.ignoresMouseEvents = true
-            let hostView = NSHostingView(
-                rootView: AnyView(makeRootView(
-                    wallpaper: wallpaper,
-                    isPlaying: isPlaying,
-                    reducedQuality: reducedQuality,
-                    retinaRendering: retinaRendering,
-                    screen: screen
-                ))
+            let scale = retinaRendering ? screen.backingScaleFactor : 1
+            let state = DesktopWallpaperRenderState(
+                wallpaper: wallpaper,
+                isPlaying: isPlaying,
+                reducedQuality: reducedQuality,
+                playbackSpeed: playbackSpeed,
+                videoScaleMode: videoScaleMode,
+                displayScale: scale
             )
+            let hostView = NSHostingView(rootView: DesktopWallpaperHostView(state: state))
             hostView.wantsLayer = true
-            hostView.layer?.contentsScale = retinaRendering ? screen.backingScaleFactor : 1
+            hostView.layer?.contentsScale = scale
             window.contentView = hostView
             windows.append(window)
             hostViews.append(hostView)
+            renderStates.append(state)
             windowScreenKeys.append(screen.persistenceKey)
         }
 
@@ -142,39 +230,29 @@ final class DesktopWallpaperController {
         }
     }
 
-    private func updateWindow(
+    private func updateState(
         at index: Int,
-        screen: NSScreen,
+        screen: NSScreen?,
         wallpaper: Wallpaper,
         isPlaying: Bool,
         reducedQuality: Bool,
-        retinaRendering: Bool
+        playbackSpeed: Double,
+        videoScaleMode: VideoScaleMode,
+        scale: CGFloat
     ) {
-        let scale = retinaRendering ? screen.backingScaleFactor : 1
-        windows[index].setFrame(screen.frame, display: true)
-        hostViews[index].rootView = AnyView(makeRootView(
-            wallpaper: wallpaper,
-            isPlaying: isPlaying,
-            reducedQuality: reducedQuality,
-            retinaRendering: retinaRendering,
-            screen: screen
-        ))
-        hostViews[index].layer?.contentsScale = scale
-    }
-
-    private func makeRootView(
-        wallpaper: Wallpaper,
-        isPlaying: Bool,
-        reducedQuality: Bool,
-        retinaRendering: Bool,
-        screen: NSScreen
-    ) -> some View {
-        WallpaperMediaView(
-            wallpaper: wallpaper,
-            isPlaying: isPlaying,
-            reducedQuality: reducedQuality
-        )
-        .environment(\.displayScale, retinaRendering ? screen.backingScaleFactor : 1)
+        if let screen, windows[index].frame != screen.frame {
+            windows[index].setFrame(screen.frame, display: true)
+        }
+        let state = renderStates[index]
+        if state.wallpaper != wallpaper { state.wallpaper = wallpaper }
+        if state.isPlaying != isPlaying { state.isPlaying = isPlaying }
+        if state.reducedQuality != reducedQuality { state.reducedQuality = reducedQuality }
+        if state.playbackSpeed != playbackSpeed { state.playbackSpeed = playbackSpeed }
+        if state.videoScaleMode != videoScaleMode { state.videoScaleMode = videoScaleMode }
+        if state.displayScale != scale { state.displayScale = scale }
+        if hostViews[index].layer?.contentsScale != scale {
+            hostViews[index].layer?.contentsScale = scale
+        }
     }
 
     private func installOcclusionObservers() {

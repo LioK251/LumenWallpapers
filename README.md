@@ -22,11 +22,11 @@ Lumen keeps your desktop calm and alive without subscriptions, accounts, or a cl
 
 ## Features
 
-- **Procedural wallpaper** rendered natively with SwiftUI `Canvas` and `TimelineView`.
-- **Local media library** for `.mov`, `.mp4`, `.m4v`, `.avi`, `.jpg`, `.jpeg`, `.png`, and `.heic`.
-- **Smooth looping video** with muted playback and a 24 FPS procedural budget.
+- **6 built-in procedural scenes** rendered natively with SwiftUI `Canvas` and `TimelineView`.
+- **Local media library & Wallpaper Engine import** for `.mov`, `.mp4`, `.m4v`, `.avi`, `.jpg`, `.jpeg`, `.png`, `.heic`, `.webp`, and Wallpaper Engine `project.json` video folders (including drag-and-drop).
+- **Smooth looping video** with muted playback, 0.5×–2.0× playback speed, Fill/Fit scaling, and display-sleep-safe decoding.
 - **Display targeting** for the built-in display, external displays, or all displays.
-- **Discover** random and searchable Wallhaven images plus Pexels videos, with one-click download and activation as the current wallpaper.
+- **Discover** Wallhaven images, zero-key NASA 4K space videos, Pixabay looping videos, and Pexels 4K videos with one-click download, preset tags, and cached thumbnails.
 - **Dedicated settings** for playback, battery quality, CPU/full-screen pausing, and Retina rendering.
 - **Optional NSFW image search** for Wallhaven, protected behind an explicit Settings toggle and API key.
 - **Sleep-aware playback** that pauses and hides wallpaper windows while macOS or its displays are asleep.
@@ -97,7 +97,7 @@ Only import media you created yourself or have permission to use. Good sources f
 ```sh
 export DEVELOPER_ID_APPLICATION="Developer ID Application: Your Name (TEAMID)"
 export KEYCHAIN_PROFILE="lumen-notary"
-./scripts/build-release.sh 0.2.0
+./scripts/build-release.sh 0.2.1
 ```
 
 Create the `notarytool` keychain profile once with `xcrun notarytool store-credentials`. The script signs with hardened runtime, submits the DMG for notarization, and staples the ticket. A notarized, Developer ID-signed DMG is what gives users the normal “open” experience without an unidentified-developer warning.

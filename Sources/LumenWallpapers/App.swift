@@ -5,6 +5,7 @@ import AppKit
 final class LumenApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model = WallpaperModel()
     private var mainWindow: NSWindow?
+    private var windowOcclusionObserver: NSObjectProtocol?
     private var terminationPending = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -38,15 +39,41 @@ final class LumenApplicationDelegate: NSObject, NSApplicationDelegate, NSWindowD
             if !window.setFrameUsingName("LumenMain") { window.center() }
             window.setFrameAutosaveName("LumenMain")
             mainWindow = window
+            windowOcclusionObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification,
+                object: window,
+                queue: .main
+            ) { [weak self, weak window] _ in
+                Task { @MainActor [weak self, weak window] in
+                    guard let self, let window else { return }
+                    self.model.isMainWindowVisible = window.occlusionState.contains(.visible) && !window.isMiniaturized
+                }
+            }
         }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
+        model.isMainWindowVisible = true
         NSApp.activate()
+    }
+
+    func windowWillMiniaturize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        model.isMainWindowVisible = false
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        model.isMainWindowVisible = window.occlusionState.contains(.visible)
     }
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        if let observer = windowOcclusionObserver {
+            NotificationCenter.default.removeObserver(observer)
+            windowOcclusionObserver = nil
+        }
         mainWindow = nil
+        model.isMainWindowVisible = false
         NSApp.setActivationPolicy(.accessory)
     }
 
@@ -90,6 +117,14 @@ private struct LumenMenu: View {
 
     var body: some View {
         Button(model.isPlaying ? "Pause Wallpaper" : "Resume Wallpaper") { model.isPlaying.toggle() }
+        Button("Import Media…") {
+            applicationDelegate.showMainWindow()
+            Task { await model.importWallpaper() }
+        }
+        Button("Import Wallpaper Engine Folder…") {
+            applicationDelegate.showMainWindow()
+            Task { await model.importWallpaperEngineFolder() }
+        }
         Button("Settings") { applicationDelegate.showMainWindow(tab: "Settings") }
         Divider()
         Button("Open Lumen") { applicationDelegate.showMainWindow() }

@@ -86,6 +86,56 @@ struct APIRegressionTests {
         #expect(model.errorMessage == nil)
     }
 
+    @Test func pixabayChoosesLargestVariantUpTo4K() {
+        let oversized = PixabayVideoVariant(url: "https://example.invalid/8k.mp4", width: 7680, height: 4320, size: nil, thumbnail: nil)
+        let fourK = PixabayVideoVariant(url: "https://example.invalid/4k.mp4", width: 3840, height: 2160, size: nil, thumbnail: "https://example.invalid/thumb.jpg")
+        let hd = PixabayVideoVariant(url: "https://example.invalid/hd.mp4", width: 1920, height: 1080, size: nil, thumbnail: nil)
+        let video = PixabayVideo(
+            id: 42,
+            pageURL: "https://pixabay.com/videos/42",
+            tags: "neon, cyberpunk, loop, city",
+            duration: 18,
+            user: "creator",
+            videos: PixabayVideoVariants(large: oversized, medium: fourK, small: hd, tiny: nil)
+        )
+        #expect(video.bestDownloadFile?.url == fourK.url)
+        #expect(video.displayTitle == "Neon · Cyberpunk · Loop")
+        #expect(video.previewImageURL?.absoluteString == "https://example.invalid/thumb.jpg")
+    }
+
+    @Test func nasaSelectsBestMP4PriorityAndSanitizesSpaces() {
+        let candidates = [
+            "https://images-assets.nasa.gov/video/demo/demo~mobile.mp4",
+            "https://images-assets.nasa.gov/video/demo/demo~orig.mp4",
+            "https://images-assets.nasa.gov/video/demo/demo~large.mp4",
+            "https://images-assets.nasa.gov/video/demo/demo.srt"
+        ]
+        #expect(NASAVideoAPI.selectBestMP4URL(from: candidates)?.absoluteString == "https://images-assets.nasa.gov/video/demo/demo~large.mp4")
+
+        let origOnly = [
+            "https://images-assets.nasa.gov/video/demo/demo~mobile.mp4",
+            "https://images-assets.nasa.gov/video/demo/demo file~orig.mp4"
+        ]
+        #expect(NASAVideoAPI.selectBestMP4URL(from: origOnly)?.absoluteString == "https://images-assets.nasa.gov/video/demo/demo%20file~orig.mp4")
+        #expect(NASAVideoAPI.selectBestMP4URL(from: ["https://images-assets.nasa.gov/video/demo/demo.srt"]) == nil)
+    }
+
+    @MainActor @Test func pexelsPaginationDeduplicatesOverlappingIDs() async {
+        let first = PexelsVideo(id: 1, width: 1920, height: 1080, duration: 10, url: "https://example.invalid/1", video_files: [], video_pictures: [])
+        let second = PexelsVideo(id: 2, width: 1920, height: 1080, duration: 10, url: "https://example.invalid/2", video_files: [], video_pictures: [])
+        let third = PexelsVideo(id: 3, width: 1920, height: 1080, duration: 10, url: "https://example.invalid/3", video_files: [], video_pictures: [])
+        let model = PexelsBrowseModel { _, page, _ in
+            if page == 1 { return ([first, second], true) }
+            return ([second, third], false)
+        }
+        model.runSearch(apiKey: "test-key")
+        for _ in 0..<50 where model.isLoading { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.results.map(\.id) == [1, 2])
+        model.loadMoreIfNeeded(currentItem: second, apiKey: "test-key")
+        for _ in 0..<50 where model.isLoading { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.results.map(\.id) == [1, 2, 3])
+    }
+
     private func release(_ tag: String, day: Int, draft: Bool = false, prerelease: Bool = false) -> GitHubRelease {
         GitHubRelease(tag_name: tag, draft: draft, prerelease: prerelease, published_at: Date(timeIntervalSince1970: Double(day) * 86_400))
     }

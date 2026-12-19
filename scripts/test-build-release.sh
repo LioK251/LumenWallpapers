@@ -4,9 +4,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/lumen-release-test.XXXXXX")"
 trap 'rm -rf "$TEST_ROOT"' EXIT
-mkdir -p "$TEST_ROOT/repo/scripts" "$TEST_ROOT/bin" "$TEST_ROOT/repo/build/releases/0.2.0"
+mkdir -p "$TEST_ROOT/repo/scripts" "$TEST_ROOT/bin" "$TEST_ROOT/repo/build/releases/0.2.1"
 cp "$SCRIPT_DIR/build-release.sh" "$TEST_ROOT/repo/scripts/"
-printf 'previous release\n' > "$TEST_ROOT/repo/build/releases/0.2.0/keep.txt"
+printf 'previous release\n' > "$TEST_ROOT/repo/build/releases/0.2.1/keep.txt"
 unset DEVELOPER_ID_APPLICATION KEYCHAIN_PROFILE
 check() { "$@" || { echo "Failed: $*" >&2; exit 1; }; }
 
@@ -69,7 +69,7 @@ for failure in xcode dmg publish; do
     echo "Expected $failure failure" >&2
     exit 1
   fi
-  check test "$(cat "$TEST_ROOT/repo/build/releases/0.2.0/keep.txt")" = 'previous release'
+  check test "$(cat "$TEST_ROOT/repo/build/releases/0.2.1/keep.txt")" = 'previous release'
 done
 FAILED_STAGES=("$TEST_ROOT/repo/build/".release-*)
 check test ${#FAILED_STAGES[@]} -eq 3
@@ -78,9 +78,9 @@ for stage in "${FAILED_STAGES[@]}"; do
 done
 
 bash "$RELEASE_SCRIPT" > "$TEST_ROOT/output.log" 2>&1
-check test -d "$TEST_ROOT/repo/build/releases/0.2.0/Lumen.app"
-check test -f "$TEST_ROOT/repo/build/releases/0.2.0/Lumen-0.2.0.dmg"
-check test ! -e "$TEST_ROOT/repo/build/releases/0.2.0/keep.txt"
+check test -d "$TEST_ROOT/repo/build/releases/0.2.1/Lumen.app"
+check test -f "$TEST_ROOT/repo/build/releases/0.2.1/Lumen-0.2.1.dmg"
+check test ! -e "$TEST_ROOT/repo/build/releases/0.2.1/keep.txt"
 DEVELOPER_ID_APPLICATION='Mock Developer ID' bash "$RELEASE_SCRIPT" > "$TEST_ROOT/output.log" 2>&1
 REMAINING_STAGES=("$TEST_ROOT/repo/build/".release-*)
 check test ${#REMAINING_STAGES[@]} -eq ${#FAILED_STAGES[@]}

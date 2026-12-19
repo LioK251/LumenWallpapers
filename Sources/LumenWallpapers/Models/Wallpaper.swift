@@ -1,7 +1,29 @@
 import SwiftUI
 import Foundation
+import AVFoundation
 
 enum WallpaperKind: String, Codable { case procedural, video, image }
+
+enum VideoScaleMode: String, Codable, CaseIterable, Identifiable {
+    case fill
+    case fit
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .fill: return "Fill"
+        case .fit: return "Fit"
+        }
+    }
+
+    var videoGravity: AVLayerVideoGravity {
+        switch self {
+        case .fill: return .resizeAspectFill
+        case .fit: return .resizeAspect
+        }
+    }
+}
 
 struct Wallpaper: Identifiable, Hashable, Codable {
     var id: UUID

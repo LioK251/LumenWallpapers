@@ -105,10 +105,21 @@ final class PexelsBrowseModel: ObservableObject {
     private var hasMorePages = false
     private var searchTask: Task<Void, Never>?
     private var searchID = UUID()
+    private let search: (String, Int, String) async throws -> (items: [PexelsVideo], hasMore: Bool)
+
+    init(search: @escaping (String, Int, String) async throws -> (items: [PexelsVideo], hasMore: Bool) = {
+        try await PexelsAPI.search(query: $0, page: $1, apiKey: $2)
+    }) {
+        self.search = search
+    }
 
     func runSearch(apiKey: String) {
         searchTask?.cancel()
         searchID = UUID()
+        results = []
+        currentPage = 1
+        hasMorePages = false
+        errorMessage = nil
         let q = query
         let id = searchID
         isLoading = true
@@ -134,11 +145,18 @@ final class PexelsBrowseModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         do {
-            let (items, hasMore) = try await PexelsAPI.search(query: query, page: page, apiKey: apiKey)
+            let (items, hasMore) = try await search(query, page, apiKey)
             guard !Task.isCancelled, searchID == self.searchID else { return }
             currentPage = page
             hasMorePages = hasMore
-            results = append ? results + items : items
+            if append {
+                var seen = Set(results.map(\.id))
+                let unique = items.filter { seen.insert($0.id).inserted }
+                results.append(contentsOf: unique)
+            } else {
+                var seen = Set<Int>()
+                results = items.filter { seen.insert($0.id).inserted }
+            }
         } catch {
             if !Task.isCancelled, searchID == self.searchID {
                 errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

@@ -2,6 +2,29 @@
 
 All notable changes to Lumen are documented here.
 
+## [0.2.1] - 2026-12-19
+
+### Added
+- **NASA 4K Space Videos** in Discover and Home Recommendations (public domain, no API key required).
+- **Pixabay Videos** in Discover and Home Recommendations (free API key, looping abstract/neon/4K clips).
+- **Wallpaper Engine Folder Importer** supporting `project.json` video folders and batch Steam Workshop (`431960`) directory imports, plus drag-and-drop onto the Lumen window.
+- **5 new built-in procedural scenes**: Aurora Borealis, Starfield Drift, Neon Horizon, Midnight Rain, and Liquid Obsidian.
+- **Playback speed (0.5×–2.0×)** and **Video scaling (Fill / Fit)** controls in Settings, synced to both the desktop renderer and background helper agent.
+- **Storage & Caches** readout with one-click cache cleanup in Settings, plus quick tag preset chips across Discover tabs.
+
+### Performance & Optimizations
+- Allow macOS display sleep during video wallpaper playback (`preventsDisplaySleepDuringVideoPlayback = false`) and bound forward video buffering (`preferredForwardBufferDuration = 2.0`).
+- Pause the in-app preview player automatically when the main Lumen window is closed, minimized, or occluded while keeping the desktop wallpaper playing.
+- Downsample library image cards asynchronously to 440px Retina thumbnails (`ImageThumbnailCache`) and cache remote Discover thumbnails (`RemoteImageCache`), dramatically cutting RAM usage.
+- Move persistent preview generation, PNG encoding, video poster disk I/O, and `WallpaperAgent` refresh off the main thread, and prune old preview revisions automatically.
+- Update desktop wallpaper windows via an observable render state without rebuilding `NSHostingView` roots or relayouting unchanged frames, and preserve color profiles during HEVC Aerial conversion.
+- Add timer coalescing tolerances, skip CPU sampling while sleeping or on static images outside Settings, and check `agent.json` modification dates before re-decoding in the helper agent.
+
+### Fixed
+- Preserve Discover search results and source selection across tab switches, deduplicate paginated results, and deduplicate concurrent downloads of the same item.
+- Fetch web page titles concurrently with downloads using a 4-second timeout so slow pages never stall downloads.
+- Validate imported files via `UTType` and AVFoundation/ImageIO before adding them to the library, fix overlapping play/checkmark badges on video cards, remove stray bottom dividers in Settings sections, and allow clean quit when the helper binary is absent in development builds.
+
 ## [0.2.0] - 2026-12-08
 
 - Keep playable imported videos on the desktop when macOS cannot apply them to the lock screen, with specific wallpaper-store diagnostics.

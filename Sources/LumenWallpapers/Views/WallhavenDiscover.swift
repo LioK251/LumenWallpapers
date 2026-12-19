@@ -1,15 +1,8 @@
 import SwiftUI
 import AppKit
 
-enum DiscoverSource: String, CaseIterable, Identifiable {
-    case wallhaven = "Images"
-    case pexels = "Video"
-    var id: String { rawValue }
-}
-
 struct DiscoverView: View {
     @ObservedObject var model: WallpaperModel
-    @State private var source: DiscoverSource = .wallhaven
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -17,21 +10,53 @@ struct DiscoverView: View {
                 Text("Discover")
                     .font(.system(size: 28, weight: .semibold, design: .rounded))
                 Spacer()
-                Picker("Wallpaper source", selection: $source) {
+                Picker("Wallpaper source", selection: $model.discoverSource) {
                     ForEach(DiscoverSource.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 160)
+                .frame(width: 340)
             }
 
-            if source == .wallhaven {
-                WallhavenDiscoverPane(model: model)
-            } else {
-                PexelsDiscoverPane(model: model)
+            switch model.discoverSource {
+            case .wallhaven:
+                WallhavenDiscoverPane(model: model, browse: model.wallhavenBrowse)
+            case .nasa:
+                NASADiscoverPane(model: model, browse: model.nasaBrowse)
+            case .pixabay:
+                PixabayDiscoverPane(model: model, browse: model.pixabayBrowse)
+            case .pexels:
+                PexelsDiscoverPane(model: model, browse: model.pexelsBrowse)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct DiscoverPresetChips: View {
+    let presets: [String]
+    let currentQuery: String
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(presets, id: \.self) { preset in
+                    let isActive = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .caseInsensitiveCompare(preset) == .orderedSame
+                    Button(preset) {
+                        onSelect(preset)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(isActive ? 1 : 0.78))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(isActive ? Color.white.opacity(0.22) : Color.black.opacity(0.24), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(isActive ? 0.35 : 0.14)))
+                }
+            }
+        }
     }
 }
 
@@ -62,8 +87,9 @@ struct WallpaperSearchRow: View {
 
 struct WallhavenDiscoverPane: View {
     @ObservedObject var model: WallpaperModel
-    @StateObject private var browse = WallhavenBrowseModel()
+    @ObservedObject var browse: WallhavenBrowseModel
     private let columns = [GridItem(.adaptive(minimum: 220), spacing: 18)]
+    private let presets = ["Cyberpunk", "Nature", "Space", "Abstract", "Minimal", "Anime", "City Night", "Sci-Fi"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -78,6 +104,11 @@ struct WallhavenDiscoverPane: View {
             }
 
             WallpaperSearchRow(prompt: "Search Wallhaven (e.g. \"cyberpunk\", \"nature\")", query: $browse.query) {
+                browse.runSearch(includeNSFW: model.allowNSFWSearch, apiKey: model.wallhavenAPIKey)
+            }
+
+            DiscoverPresetChips(presets: presets, currentQuery: browse.query) { preset in
+                browse.query = preset
                 browse.runSearch(includeNSFW: model.allowNSFWSearch, apiKey: model.wallhavenAPIKey)
             }
 
@@ -130,28 +161,21 @@ struct WallhavenCard: View {
     let item: WallhavenWallpaper
     @ObservedObject var model: WallpaperModel
     @State private var isHovered = false
-    @State private var isDownloading = false
     private var downloadedWallpaper: Wallpaper? {
         model.wallpaperForWallhaven(item)
+    }
+    private var isDownloading: Bool {
+        model.isDownloading(key: "wallhaven-\(item.id)")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomTrailing) {
                 Button(action: useWallpaper) {
-                    AsyncImage(url: URL(string: item.thumbs.large), transaction: Transaction(animation: reduceMotion ? nil : .easeOut(duration: 0.18))) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        case .failure:
-                            Color.black.opacity(0.3)
-                        default:
-                            Color.black.opacity(0.2).overlay(ProgressView().controlSize(.small))
-                        }
-                    }
-                    .frame(width: 220, height: 132)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .contentShape(RoundedRectangle(cornerRadius: 16))
+                    CachedAsyncImage(url: URL(string: item.thumbs.large))
+                        .frame(width: 220, height: 132)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .contentShape(RoundedRectangle(cornerRadius: 16))
                 }
                 .buttonStyle(.plain)
                 .disabled(isDownloading)
@@ -192,14 +216,12 @@ struct WallhavenCard: View {
 
     private func useWallpaper() {
         guard !isDownloading else { return }
-        isDownloading = true
         Task {
             if let downloadedWallpaper {
                 _ = await model.select(downloadedWallpaper)
             } else {
                 _ = await model.downloadWallhaven(item)
             }
-            isDownloading = false
         }
     }
 }

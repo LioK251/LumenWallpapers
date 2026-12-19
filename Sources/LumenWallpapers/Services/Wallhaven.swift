@@ -84,7 +84,9 @@ enum WebPageMetadata {
     static func title(for page: String, fallback: String) async -> String {
         guard let url = URL(string: page) else { return fallback }
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 4
+            let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return fallback }
             let html = String(decoding: data, as: UTF8.self)
             let htmlRange = NSRange(html.startIndex..<html.endIndex, in: html)
@@ -177,33 +179,48 @@ enum WebPageMetadata {
 
 enum DiscoverRecommendation: Identifiable, Hashable {
     case image(WallhavenWallpaper)
-    case video(PexelsVideo)
+    case pexels(PexelsVideo)
+    case pixabay(PixabayVideo)
+    case nasa(NASAVideo)
 
     var id: String {
         switch self {
         case .image(let item): return "image-\(item.id)"
-        case .video(let item): return "video-\(item.id)"
+        case .pexels(let item): return "pexels-\(item.id)"
+        case .pixabay(let item): return "pixabay-\(item.id)"
+        case .nasa(let item): return "nasa-\(item.id)"
         }
+    }
+
+    var isVideo: Bool {
+        if case .image = self { return false }
+        return true
     }
 
     var title: String {
         switch self {
         case .image(let item): return "Wallpaper \(item.id)"
-        case .video(let item): return "Video \(item.id)"
+        case .pexels(let item): return "Pexels Video \(item.id)"
+        case .pixabay(let item): return item.displayTitle
+        case .nasa(let item): return item.title
         }
     }
 
     var subtitle: String {
         switch self {
         case .image(let item): return "\(item.resolution) · Wallhaven"
-        case .video(let item): return "\(item.width)×\(item.height) · Pexels"
+        case .pexels(let item): return "\(item.width)×\(item.height) · Pexels"
+        case .pixabay(let item): return "\(item.resolutionLabel) · Pixabay"
+        case .nasa: return "4K / HD · NASA"
         }
     }
 
     var previewURL: URL? {
         switch self {
         case .image(let item): return URL(string: item.thumbs.large)
-        case .video(let item): return item.previewImageURL
+        case .pexels(let item): return item.previewImageURL
+        case .pixabay(let item): return item.previewImageURL
+        case .nasa(let item): return item.previewURL
         }
     }
 }
@@ -265,7 +282,14 @@ final class WallhavenBrowseModel: ObservableObject {
             guard !Task.isCancelled, searchID == self.searchID else { return }
             currentPage = current
             lastPage = last
-            results = append ? results + items : items
+            if append {
+                var seen = Set(results.map(\.id))
+                let unique = items.filter { seen.insert($0.id).inserted }
+                results.append(contentsOf: unique)
+            } else {
+                var seen = Set<String>()
+                results = items.filter { seen.insert($0.id).inserted }
+            }
         } catch {
             if !Task.isCancelled, searchID == self.searchID {
                 errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

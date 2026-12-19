@@ -1,6 +1,17 @@
 import SwiftUI
 import AppKit
+import AVFoundation
+import ImageIO
 import UniformTypeIdentifiers
+
+enum DiscoverSource: String, CaseIterable, Identifiable {
+    case wallhaven = "Images"
+    case nasa = "NASA 4K"
+    case pixabay = "Pixabay"
+    case pexels = "Pexels"
+
+    var id: String { rawValue }
+}
 
 @MainActor
 final class WallpaperModel: NSObject, ObservableObject {
@@ -13,7 +24,10 @@ final class WallpaperModel: NSObject, ObservableObject {
     private static let retinaRenderingDefaultsKey = "retinaRendering"
     private static let keepAnimatingAfterQuitDefaultsKey = "keepAnimatingAfterQuit"
     private static let lockScreenVideoEnabledDefaultsKey = "lockScreenVideoEnabled"
+    private static let playbackSpeedDefaultsKey = "videoPlaybackSpeed"
+    private static let videoScaleModeDefaultsKey = "videoScaleMode"
     private static let pexelsAPIKeyDefaultsKey = "pexelsAPIKey"
+    private static let pixabayAPIKeyDefaultsKey = "pixabayAPIKey"
     private static let wallhavenAPIKeyDefaultsKey = "wallhavenAPIKey"
     private static let allowNSFWSearchDefaultsKey = "allowNSFWSearch"
 
@@ -38,6 +52,7 @@ final class WallpaperModel: NSObject, ObservableObject {
             }
         }
     }
+    @Published var discoverSource: DiscoverSource = .wallhaven
     @Published var librarySearchDraft = ""
     @Published private var librarySearchQuery = ""
     @Published private(set) var wallpapers: [Wallpaper]
@@ -70,11 +85,29 @@ final class WallpaperModel: NSObject, ObservableObject {
             syncDesktopWallpaper()
         }
     }
+    @Published var playbackSpeed: Double {
+        didSet {
+            let clamped = max(0.5, min(2.0, playbackSpeed))
+            if clamped != playbackSpeed {
+                playbackSpeed = clamped
+                return
+            }
+            UserDefaults.standard.set(playbackSpeed, forKey: Self.playbackSpeedDefaultsKey)
+            syncDesktopWallpaper()
+        }
+    }
+    @Published var videoScaleMode: VideoScaleMode {
+        didSet {
+            UserDefaults.standard.set(videoScaleMode.rawValue, forKey: Self.videoScaleModeDefaultsKey)
+            syncDesktopWallpaper()
+        }
+    }
     @Published var keepAnimatingAfterQuit: Bool {
         didSet {
             UserDefaults.standard.set(keepAnimatingAfterQuit, forKey: Self.keepAnimatingAfterQuitDefaultsKey)
         }
     }
+    @Published var isMainWindowVisible = false
     @Published private(set) var isOnBattery = false
     @Published private(set) var isFullscreenAppActive = false
     @Published private(set) var isHighCPUUsage = false
@@ -84,6 +117,12 @@ final class WallpaperModel: NSObject, ObservableObject {
     @Published var pexelsAPIKey: String {
         didSet {
             UserDefaults.standard.set(pexelsAPIKey, forKey: Self.pexelsAPIKeyDefaultsKey)
+            refreshRecommendations(debounce: true)
+        }
+    }
+    @Published var pixabayAPIKey: String {
+        didSet {
+            UserDefaults.standard.set(pixabayAPIKey, forKey: Self.pixabayAPIKeyDefaultsKey)
             refreshRecommendations(debounce: true)
         }
     }
@@ -101,6 +140,12 @@ final class WallpaperModel: NSObject, ObservableObject {
         }
     }
     @Published private(set) var recommendations: [DiscoverRecommendation] = []
+    @Published private(set) var activeDownloadKeys = Set<String>()
+
+    let wallhavenBrowse = WallhavenBrowseModel()
+    let nasaBrowse = NASABrowseModel()
+    let pixabayBrowse = PixabayBrowseModel()
+    let pexelsBrowse = PexelsBrowseModel()
 
     private var desktopController: DesktopWallpaperController?
     private let lockScreenVideoManager: LockScreenVideoManager
@@ -118,7 +163,12 @@ final class WallpaperModel: NSObject, ObservableObject {
 
     private let libraryURL: URL
     private let builtIns: [Wallpaper] = [
-        .builtIn("Cloudline", "Soft sky / 4K", "cloud.sun.fill", ["2563EB", "E5E7EB", "22D3EE"], "Sky")
+        .builtIn("Cloudline", "Soft sky / Procedural", "cloud.sun.fill", ["2563EB", "E5E7EB", "22D3EE"], "Sky"),
+        .builtIn("Aurora Borealis", "Northern lights / Procedural", "sparkles", ["042F2E", "10B981", "38BDF8", "6366F1"], "Nature"),
+        .builtIn("Starfield Drift", "Deep space / Procedural", "moon.stars.fill", ["020617", "1E1B4B", "312E81"], "Space"),
+        .builtIn("Neon Horizon", "Synthwave grid / Procedural", "sun.haze.fill", ["1E1B4B", "6366F1", "F43F5E"], "Cyberpunk"),
+        .builtIn("Midnight Rain", "Calm storm / Procedural", "cloud.rain.fill", ["0F172A", "1E293B", "38BDF8"], "Ambient"),
+        .builtIn("Liquid Obsidian", "Minimal dark / Procedural", "drop.fill", ["09090B", "27272A", "52525B"], "Minimal")
     ]
 
     override init() {
@@ -133,8 +183,13 @@ final class WallpaperModel: NSObject, ObservableObject {
         pauseOnFullscreen = Self.storedBool(forKey: Self.pauseOnFullscreenDefaultsKey, defaultValue: true)
         pauseOnHighCPU = Self.storedBool(forKey: Self.pauseOnHighCPUDefaultsKey, defaultValue: true)
         retinaRendering = Self.storedBool(forKey: Self.retinaRenderingDefaultsKey, defaultValue: true)
+        let savedSpeed = UserDefaults.standard.object(forKey: Self.playbackSpeedDefaultsKey) as? Double ?? 1.0
+        playbackSpeed = max(0.5, min(2.0, savedSpeed))
+        videoScaleMode = UserDefaults.standard.string(forKey: Self.videoScaleModeDefaultsKey)
+            .flatMap(VideoScaleMode.init(rawValue:)) ?? .fill
         keepAnimatingAfterQuit = Self.storedBool(forKey: Self.keepAnimatingAfterQuitDefaultsKey, defaultValue: true)
         pexelsAPIKey = UserDefaults.standard.string(forKey: Self.pexelsAPIKeyDefaultsKey) ?? ""
+        pixabayAPIKey = UserDefaults.standard.string(forKey: Self.pixabayAPIKeyDefaultsKey) ?? ""
         wallhavenAPIKey = UserDefaults.standard.string(forKey: Self.wallhavenAPIKeyDefaultsKey) ?? ""
         allowNSFWSearch = Self.storedBool(forKey: Self.allowNSFWSearchDefaultsKey, defaultValue: false)
         try? FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: true)
@@ -157,6 +212,10 @@ final class WallpaperModel: NSObject, ObservableObject {
         catch { importError = "Could not reset background wallpaper: \(error.localizedDescription)" }
         launchAtLoginEnabled = LaunchAtLoginManager.isEnabled
         startSystemMonitoring()
+    }
+
+    var builtInWallpapers: [Wallpaper] {
+        wallpapers.filter { $0.kind == .procedural }
     }
 
     var effectiveIsPlaying: Bool {
@@ -219,12 +278,15 @@ final class WallpaperModel: NSObject, ObservableObject {
         }
 
         let timer = Timer(timeInterval: 1.5, target: self, selector: #selector(systemTimerFired), userInfo: nil, repeats: true)
+        timer.tolerance = 0.5
         RunLoop.main.add(timer, forMode: .common)
         systemTimer = timer
         updateSystemConditions()
     }
 
     @objc private func systemTimerFired() {
+        if isSystemSleeping || areScreensSleeping { return }
+        if previewWallpaper.kind == .image && (!isMainWindowVisible || activeTab != "Settings") { return }
         updateSystemConditions()
     }
 
@@ -288,26 +350,63 @@ final class WallpaperModel: NSObject, ObservableObject {
         }
     }
 
+    func wallpaperForPixabay(_ item: PixabayVideo) -> Wallpaper? {
+        wallpapers.first {
+            $0.attributionURL == item.pageURL
+                || $0.sourceURL?.contains("pixabay-\(item.id)") == true
+        }
+    }
+
+    func wallpaperForNASA(_ item: NASAVideo) -> Wallpaper? {
+        wallpapers.first {
+            $0.attributionURL == item.detailPageURL.absoluteString
+                || $0.sourceURL?.contains("nasa-\(item.id)") == true
+        }
+    }
+
+    func isDownloading(key: String) -> Bool {
+        activeDownloadKeys.contains(key)
+    }
+
     func refreshRecommendations(debounce: Bool = false) {
         recommendationTask?.cancel()
-        let apiKey = pexelsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pexelsKey = pexelsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pixabayKey = pixabayAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wallhavenKey = wallhavenAPIKey
+        let includeNSFW = allowNSFWSearch
         recommendationTask = Task { @MainActor [weak self] in
             if debounce {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled else { return }
             }
-            var items: [DiscoverRecommendation] = []
-            if let imageResult = try? await WallhavenAPI.search(
+
+            async let wallhavenResult = try? WallhavenAPI.search(
                 query: "",
                 page: 1,
                 sorting: "random",
-                includeNSFW: self?.allowNSFWSearch ?? false,
-                apiKey: self?.wallhavenAPIKey ?? ""
-            ) {
-                items.append(contentsOf: imageResult.items.shuffled().prefix(4).map(DiscoverRecommendation.image))
+                includeNSFW: includeNSFW,
+                apiKey: wallhavenKey
+            )
+            async let nasaResult = try? NASAVideoAPI.search(query: NASAVideoAPI.defaultQuery, page: 1)
+            async let pixabayResult: (items: [PixabayVideo], hasMore: Bool)? = pixabayKey.isEmpty
+                ? nil
+                : (try? await PixabayAPI.search(query: "", page: 1, apiKey: pixabayKey))
+            async let pexelsResult: (items: [PexelsVideo], hasMore: Bool)? = pexelsKey.isEmpty
+                ? nil
+                : (try? await PexelsAPI.search(query: "wallpaper", page: 1, apiKey: pexelsKey))
+
+            var items: [DiscoverRecommendation] = []
+            if let imageResult = await wallhavenResult {
+                items.append(contentsOf: imageResult.items.shuffled().prefix(3).map(DiscoverRecommendation.image))
             }
-            if !apiKey.isEmpty, let videoResult = try? await PexelsAPI.search(query: "wallpaper", page: 1, apiKey: apiKey) {
-                items.append(contentsOf: videoResult.items.shuffled().prefix(4).map(DiscoverRecommendation.video))
+            if let nasa = await nasaResult {
+                items.append(contentsOf: nasa.items.shuffled().prefix(3).map(DiscoverRecommendation.nasa))
+            }
+            if let pixabay = await pixabayResult {
+                items.append(contentsOf: pixabay.items.shuffled().prefix(3).map(DiscoverRecommendation.pixabay))
+            }
+            if let pexels = await pexelsResult {
+                items.append(contentsOf: pexels.items.shuffled().prefix(3).map(DiscoverRecommendation.pexels))
             }
             guard !Task.isCancelled else { return }
             self?.recommendations = items.shuffled()
@@ -348,7 +447,7 @@ final class WallpaperModel: NSObject, ObservableObject {
                 try await AerialVideoPreparation.validateSource(url)
             }
         }
-        let imageURL = try PersistentWallpaperManager.prepare(wallpaper: wallpaper)
+        let imageURL = try await PersistentWallpaperManager.prepare(wallpaper: wallpaper)
         if lockScreenVideoManager.hasStoredConfiguration {
             try lockScreenVideoManager.restorePreviousWallpaper()
         }
@@ -428,6 +527,8 @@ final class WallpaperModel: NSObject, ObservableObject {
             display: selectedDisplay,
             reducedQuality: isReducedQualityActive,
             retinaRendering: retinaRendering,
+            playbackSpeed: playbackSpeed,
+            videoScaleMode: videoScaleMode,
             isSuspended: isSystemSleeping || areScreensSleeping
         )
     }
@@ -441,6 +542,8 @@ final class WallpaperModel: NSObject, ObservableObject {
             pauseOnFullscreen: pauseOnFullscreen,
             pauseOnHighCPU: pauseOnHighCPU,
             retinaRendering: retinaRendering,
+            playbackSpeed: playbackSpeed,
+            videoScaleMode: videoScaleMode,
             sessionID: sessionID
         )
     }
@@ -465,12 +568,14 @@ final class WallpaperModel: NSObject, ObservableObject {
             return true
         }
 
+        let agentURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LumenWallpaperAgent")
+        guard FileManager.default.isExecutableFile(atPath: agentURL.path) else {
+            NSLog("LumenWallpaperAgent helper not found at %@; quitting without background animation.", agentURL.path)
+            return true
+        }
+
         do {
             let sessionID = UUID().uuidString
-            let agentURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LumenWallpaperAgent")
-            guard FileManager.default.isExecutableFile(atPath: agentURL.path) else {
-                throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: agentURL.path])
-            }
             try agentConfiguration(sessionID: sessionID).save()
             let agent = Process()
             agent.executableURL = agentURL
@@ -554,39 +659,162 @@ final class WallpaperModel: NSObject, ObservableObject {
 
     func importWallpaper() async {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .image]
+        panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .image, .folder]
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
+        panel.message = "Select video/image files or a Wallpaper Engine folder (containing project.json)."
         guard panel.runModal() == .OK else { return }
+        await importURLs(panel.urls)
+    }
+
+    func importWallpaperEngineFolder() async {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.prompt = "Import"
+        panel.message = "Select a Wallpaper Engine folder (with project.json) or Steam's workshop/content/431960 directory."
+        guard panel.runModal() == .OK else { return }
+        await importURLs(panel.urls)
+    }
+
+    func importURLs(_ urls: [URL]) async {
         var copiedURLs: [URL] = []
+        var imported: [Wallpaper] = []
+        var notices: [String] = []
+        var unsupportedFiles: [String] = []
+
         do {
-            var imported: [Wallpaper] = []
-            for url in panel.urls {
+            for url in urls {
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                    let scan = WallpaperEngineImporter.scan(directory: url)
+                    if scan.hasAnyProjects {
+                        if let summary = scan.summaryNotice {
+                            notices.append(summary)
+                        }
+                        for candidate in scan.videos {
+                            guard await isSupportedVideoFile(at: candidate.fileURL) else {
+                                unsupportedFiles.append("\(candidate.title) (\(candidate.fileURL.lastPathComponent))")
+                                continue
+                            }
+                            let safeName = safeFileStem(candidate.title)
+                            let ext = candidate.fileURL.pathExtension.isEmpty ? "mp4" : candidate.fileURL.pathExtension
+                            let destination = uniqueDestination(named: safeName, ext: ext)
+                            try FileManager.default.copyItem(at: candidate.fileURL, to: destination)
+                            copiedURLs.append(destination)
+                            let subtitle = candidate.tags.isEmpty
+                                ? "Wallpaper Engine video"
+                                : "\(candidate.tags.prefix(2).joined(separator: " · ")) · Wallpaper Engine"
+                            imported.append(Wallpaper(
+                                id: UUID(),
+                                title: candidate.title,
+                                subtitle: subtitle,
+                                symbol: "play.rectangle.fill",
+                                colors: ["334155", "0F172A"],
+                                category: candidate.tags.first ?? "Wallpaper Engine",
+                                kind: .video,
+                                sourceURL: destination.path
+                            ))
+                        }
+                    } else {
+                        notices.append("No Wallpaper Engine project.json found in \"\(url.lastPathComponent)\".")
+                    }
+                    continue
+                }
+
+                let kind = detectMediaKind(for: url)
+                guard let kind else {
+                    unsupportedFiles.append(url.lastPathComponent)
+                    continue
+                }
+                if kind == .video {
+                    guard await isSupportedVideoFile(at: url) else {
+                        unsupportedFiles.append(url.lastPathComponent)
+                        continue
+                    }
+                } else if !isSupportedImageFile(at: url) {
+                    unsupportedFiles.append(url.lastPathComponent)
+                    continue
+                }
+
                 let safeName = safeFileStem(url.deletingPathExtension().lastPathComponent)
                 let destination = uniqueDestination(named: safeName, ext: url.pathExtension)
                 try FileManager.default.copyItem(at: url, to: destination)
                 copiedURLs.append(destination)
-                let isVideo = ["mov", "mp4", "m4v", "avi"].contains(url.pathExtension.lowercased())
-                imported.append(Wallpaper(id: UUID(), title: url.deletingPathExtension().lastPathComponent, subtitle: isVideo ? "Imported video" : "Imported image", symbol: isVideo ? "play.rectangle.fill" : "photo.fill", colors: ["334155", "0F172A"], category: "My Library", kind: isVideo ? .video : .image, sourceURL: destination.path))
+                imported.append(Wallpaper(
+                    id: UUID(),
+                    title: url.deletingPathExtension().lastPathComponent,
+                    subtitle: kind == .video ? "Imported video" : "Imported image",
+                    symbol: kind == .video ? "play.rectangle.fill" : "photo.fill",
+                    colors: ["334155", "0F172A"],
+                    category: "My Library",
+                    kind: kind,
+                    sourceURL: destination.path
+                ))
             }
-            try persistImported(wallpapers + imported)
-            wallpapers.append(contentsOf: imported)
-            if let first = imported.first { await select(first) }
+
+            if !imported.isEmpty {
+                try persistImported(wallpapers + imported)
+                wallpapers.append(contentsOf: imported)
+                if let first = imported.first { await select(first) }
+            }
+
+            if !unsupportedFiles.isEmpty {
+                notices.append("Could not import unsupported or unplayable file(s): \(unsupportedFiles.prefix(3).joined(separator: ", "))\(unsupportedFiles.count > 3 ? "…" : ""). Convert WebM/VP9 clips to MP4 or MOV if needed.")
+            }
+            if !notices.isEmpty {
+                importError = notices.joined(separator: "\n")
+            }
         } catch {
             copiedURLs.forEach { try? FileManager.default.removeItem(at: $0) }
             importError = "Could not import this file: \(error.localizedDescription)"
         }
     }
 
+    private func detectMediaKind(for url: URL) -> WallpaperKind? {
+        let ext = url.pathExtension.lowercased()
+        if let utType = UTType(filenameExtension: ext) {
+            if utType.conforms(to: .movie) || utType.conforms(to: .video) || utType.conforms(to: .audiovisualContent) {
+                return .video
+            }
+            if utType.conforms(to: .image) {
+                return .image
+            }
+        }
+        if ["mov", "mp4", "m4v", "avi"].contains(ext) { return .video }
+        if ["jpg", "jpeg", "png", "heic", "webp", "tiff"].contains(ext) { return .image }
+        return nil
+    }
+
+    private func isSupportedVideoFile(at url: URL) async -> Bool {
+        do {
+            try await AerialVideoPreparation.validateSource(url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func isSupportedImageFile(at url: URL) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+        return CGImageSourceGetCount(source) > 0
+    }
+
     func downloadWallhaven(_ item: WallhavenWallpaper) async -> Bool {
+        let key = "wallhaven-\(item.id)"
         if let existing = wallpaperForWallhaven(item) {
             return await select(existing)
         }
+        guard !activeDownloadKeys.contains(key) else { return false }
         guard let remoteURL = URL(string: item.path) else {
             importError = "That wallpaper doesn't have a downloadable file."
             return false
         }
+        activeDownloadKeys.insert(key)
+        defer { activeDownloadKeys.remove(key) }
         do {
+            async let pageTitleTask = WebPageMetadata.title(for: item.url, fallback: "")
             let (tempURL, response) = try await URLSession.shared.download(from: remoteURL)
             defer { try? FileManager.default.removeItem(at: tempURL) }
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -601,7 +829,8 @@ final class WallpaperModel: NSObject, ObservableObject {
                 remoteURL: remoteURL,
                 sourceURL: item.source.flatMap(URL.init(string:))
             ) ?? "Wallpaper \(item.id)"
-            let title = await WebPageMetadata.title(for: item.url, fallback: fallback)
+            let fetchedTitle = await pageTitleTask
+            let title = fetchedTitle.isEmpty ? fallback : fetchedTitle
             if let existing = wallpaperForWallhaven(item) {
                 return await select(existing)
             }
@@ -635,14 +864,19 @@ final class WallpaperModel: NSObject, ObservableObject {
     }
 
     func downloadPexelsVideo(_ video: PexelsVideo) async -> Bool {
+        let key = "pexels-\(video.id)"
         if let existing = wallpaperForPexels(video) {
             return await select(existing)
         }
+        guard !activeDownloadKeys.contains(key) else { return false }
         guard let file = video.bestDownloadFile, let remoteURL = URL(string: file.link) else {
             importError = "This Pexels video doesn't have a downloadable file."
             return false
         }
+        activeDownloadKeys.insert(key)
+        defer { activeDownloadKeys.remove(key) }
         do {
+            async let pageTitleTask = WebPageMetadata.title(for: video.url, fallback: "")
             let (tempURL, response) = try await URLSession.shared.download(from: remoteURL)
             defer { try? FileManager.default.removeItem(at: tempURL) }
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -654,7 +888,8 @@ final class WallpaperModel: NSObject, ObservableObject {
             }
             let fallback = WebPageMetadata.suggestedName(from: response, remoteURL: remoteURL)
                 ?? "Pexels Video \(video.id)"
-            let title = await WebPageMetadata.title(for: video.url, fallback: fallback)
+            let fetchedTitle = await pageTitleTask
+            let title = fetchedTitle.isEmpty ? fallback : fetchedTitle
             if let existing = wallpaperForPexels(video) {
                 return await select(existing)
             }
@@ -684,6 +919,140 @@ final class WallpaperModel: NSObject, ObservableObject {
             importError = "Could not download this video: \(error.localizedDescription)"
             return false
         }
+    }
+
+    func downloadPixabayVideo(_ video: PixabayVideo) async -> Bool {
+        let key = "pixabay-\(video.id)"
+        if let existing = wallpaperForPixabay(video) {
+            return await select(existing)
+        }
+        guard !activeDownloadKeys.contains(key) else { return false }
+        guard let file = video.bestDownloadFile, let remoteURL = URL(string: file.url) else {
+            importError = "This Pixabay video doesn't have a downloadable file."
+            return false
+        }
+        activeDownloadKeys.insert(key)
+        defer { activeDownloadKeys.remove(key) }
+        do {
+            let (tempURL, response) = try await URLSession.shared.download(from: remoteURL)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                importError = "Could not download this Pixabay video (server error)."
+                return false
+            }
+            if let existing = wallpaperForPixabay(video) {
+                return await select(existing)
+            }
+            try Task.checkCancellation()
+            let title = video.displayTitle
+            let destination = uniqueDestination(named: safeFileStem("pixabay-\(video.id)-\(title)"), ext: "mp4")
+            try FileManager.default.moveItem(at: tempURL, to: destination)
+            let wallpaper = Wallpaper(
+                id: UUID(),
+                title: title,
+                subtitle: "\(file.width)×\(file.height) · from Pixabay",
+                symbol: "play.rectangle.fill",
+                colors: ["334155", "0F172A"],
+                category: "Discover",
+                kind: .video,
+                sourceURL: destination.path,
+                attributionURL: video.pageURL
+            )
+            do {
+                try persistImported(wallpapers + [wallpaper])
+            } catch {
+                try? FileManager.default.removeItem(at: destination)
+                throw error
+            }
+            wallpapers.append(wallpaper)
+            return await select(wallpaper)
+        } catch {
+            importError = "Could not download this Pixabay video: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func downloadNASAVideo(_ video: NASAVideo) async -> Bool {
+        let key = "nasa-\(video.id)"
+        if let existing = wallpaperForNASA(video) {
+            return await select(existing)
+        }
+        guard !activeDownloadKeys.contains(key) else { return false }
+        activeDownloadKeys.insert(key)
+        defer { activeDownloadKeys.remove(key) }
+        do {
+            let remoteURL = try await NASAVideoAPI.resolveVideoURL(for: video)
+            let (tempURL, response) = try await URLSession.shared.download(from: remoteURL)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                importError = "Could not download this NASA video (server error)."
+                return false
+            }
+            if let existing = wallpaperForNASA(video) {
+                return await select(existing)
+            }
+            try Task.checkCancellation()
+            let destination = uniqueDestination(named: safeFileStem("nasa-\(video.id)-\(video.title)"), ext: "mp4")
+            try FileManager.default.moveItem(at: tempURL, to: destination)
+            let wallpaper = Wallpaper(
+                id: UUID(),
+                title: video.title,
+                subtitle: "Space video · from NASA",
+                symbol: "play.rectangle.fill",
+                colors: ["020617", "1E1B4B"],
+                category: "Space",
+                kind: .video,
+                sourceURL: destination.path,
+                attributionURL: video.detailPageURL.absoluteString
+            )
+            do {
+                try persistImported(wallpapers + [wallpaper])
+            } catch {
+                try? FileManager.default.removeItem(at: destination)
+                throw error
+            }
+            wallpapers.append(wallpaper)
+            return await select(wallpaper)
+        } catch {
+            importError = "Could not download this NASA video: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func clearCaches() {
+        WallpaperImageCache.clear()
+        ImageThumbnailCache.shared.clear()
+        RemoteImageCache.shared.clear()
+        VideoPosterCache.shared.clear()
+        PersistentWallpaperManager.pruneOldRevisions(keeping: 1)
+    }
+
+    func storageSummary() async -> (libraryBytes: Int64, cacheBytes: Int64) {
+        let library = libraryURL
+        let posterCache = VideoPosterCache.cacheDirectory
+        let persistentPreviews = PersistentWallpaperManager.previewDirectory
+        return await Task.detached(priority: .utility) {
+            let libSize = Self.directorySize(at: library)
+            let cacheSize = Self.directorySize(at: posterCache) + Self.directorySize(at: persistentPreviews)
+            return (libSize, cacheSize)
+        }.value
+    }
+
+    private nonisolated static func directorySize(at url: URL) -> Int64 {
+        let manager = FileManager.default
+        guard let enumerator = manager.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize else { continue }
+            total += Int64(size)
+        }
+        return total
     }
 
     private func uniqueDestination(named: String, ext: String) -> URL {

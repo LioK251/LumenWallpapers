@@ -809,16 +809,18 @@ final class LockScreenVideoManager {
     }
 
     private static func refreshWallpaperAgent() {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-        process.arguments = ["WallpaperAgent", "WallpaperAerialsExtension"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            // WallpaperAgent will notice the catalog change on its next refresh.
+        DispatchQueue.global(qos: .utility).async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            process.arguments = ["WallpaperAgent", "WallpaperAerialsExtension"]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            do {
+                try process.run()
+                process.waitUntilExit()
+            } catch {
+                // WallpaperAgent will notice the catalog change on its next refresh.
+            }
         }
     }
 }
